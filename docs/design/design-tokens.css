@@ -1,0 +1,195 @@
+/**
+ * DerwiGo — Design Tokens (Warm Culinary Ledger)
+ * Theme: V1 — Warm Culinary Ledger (Single Theme: Light Mode)
+ * Reference: .agents/rules/DESIGN.md
+ * Generated base: #1E6B4B (Fresh Herb Emerald) + Warm Linen & Terracotta Accents
+ * WCAG AA/AAA verified across all primary foreground/background pairs.
+ */
+
+@import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@600;700;800&display=swap');
+
+:root {
+  /* === 1. Surfaces (Warm Paper & Linen Ledger) === */
+  --color-bg-canvas: #FAF8F4;
+  --color-bg-subtle: #F3EFE7;
+  --color-bg-card: #FFFDF9;
+  --color-bg-inset: #ECE6DA;
+  --color-bg-overlay: rgba(31, 36, 32, 0.45);
+
+  /* === 2. Borders & Hairlines === */
+  --color-border-subtle: #E5DDD0;
+  --color-border-strong: #CFC4B2;
+  --color-border-focus: #1E6B4B;
+
+  /* === 3. Typography Ink (Warm Espresso Charcoal) === */
+  --color-text-primary: #1F2420;
+  --color-text-secondary: #4E554F;
+  --color-text-muted: #5D635D;
+  --color-text-inverse: #FFFDF9;
+
+  /* === 4. Brand / Primary — Fresh Herb Emerald (Anti-Waste, Approve, SAFE, RECEIVED) === */
+  --color-emerald-50: #EDF7F2;
+  --color-emerald-100: #D4EDE0;
+  --color-emerald-200: #AADBC2;
+  --color-emerald-500: #267A56;
+  --color-emerald-600: #1E6B4B;
+  --color-emerald-700: #17543B;
+  --color-emerald-800: #113F2C;
+  --color-emerald-900: #0B2A1E;
+
+  /* === 5. Warning — Warm Amber (PENDING_APPROVAL, WASTE_RISK_WARNING, Low Stock) === */
+  --color-amber-50: #FDF6EB;
+  --color-amber-100: #F9E8CC;
+  --color-amber-200: #F1CE96;
+  --color-amber-500: #C87518;
+  --color-amber-600: #A85E10;
+  --color-amber-700: #8A4A0B;
+
+  /* === 6. Perishable Urgency — Terracotta (EXPIRING_SOON, Shelf-Life Countdown) === */
+  --color-terracotta-50: #FCF1EC;
+  --color-terracotta-100: #F6DACF;
+  --color-terracotta-200: #EAB6A3;
+  --color-terracotta-500: #B84D25;
+  --color-terracotta-600: #9B3F1E;
+  --color-terracotta-700: #8E3B1D;
+
+  /* === 7. Critical Danger — Warm Crimson (Stockout, MANUAL_OVERRIDE, Timeout / Retry) === */
+  --color-danger-50: #FDF2F2;
+  --color-danger-100: #F9DADA;
+  --color-danger-200: #F0B6B4;
+  --color-danger-500: #B83B35;
+  --color-danger-600: #9B2C27;
+  --color-danger-700: #7F221E;
+
+  /* === 8. Info & Transit — Slate Teal (IN_TRANSIT, REPLAY_MODE, SSE Active) === */
+  --color-info-50: #EEF5F7;
+  --color-info-100: #D6E7EC;
+  --color-info-200: #B0D0DA;
+  --color-info-500: #2C768C;
+  --color-info-600: #246478;
+  --color-info-700: #1B4D5E;
+
+  /* === 9. Semantic Status Badge Aliases (8 Locked DerwiGo Badges) === */
+  --badge-safe-bg: var(--color-emerald-50);
+  --badge-safe-text: var(--color-emerald-700);
+  --badge-safe-border: var(--color-emerald-200);
+
+  --badge-expiring-bg: var(--color-terracotta-50);
+  --badge-expiring-text: var(--color-terracotta-700);
+  --badge-expiring-border: var(--color-terracotta-200);
+
+  --badge-pending-bg: var(--color-amber-50);
+  --badge-pending-text: var(--color-amber-700);
+  --badge-pending-border: var(--color-amber-200);
+
+  --badge-transit-bg: var(--color-info-50);
+  --badge-transit-text: var(--color-info-700);
+  --badge-transit-border: var(--color-info-200);
+
+  --badge-received-bg: var(--color-emerald-100);
+  --badge-received-text: var(--color-emerald-800);
+  --badge-received-border: var(--color-emerald-200);
+
+  --badge-override-bg: var(--color-danger-50);
+  --badge-override-text: var(--color-danger-700);
+  --badge-override-border: var(--color-danger-200);
+
+  --badge-waste-bg: var(--color-amber-100);
+  --badge-waste-text: var(--color-amber-700);
+  --badge-waste-border: var(--color-amber-200);
+
+  --badge-replay-bg: var(--color-info-100);
+  --badge-replay-text: var(--color-info-700);
+  --badge-replay-border: var(--color-info-200);
+
+  /* === 10. Typography Families & Scale (Major Third ~1.25x, Readable Floor 12px) === */
+  --font-display: 'Plus Jakarta Sans', 'Inter', system-ui, -apple-system, sans-serif;
+  --font-sans: 'Inter', system-ui, -apple-system, sans-serif;
+  --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+
+  --text-xs: 0.75rem;      /* 12px — badges, timestamps, table captions */
+  --text-sm: 0.875rem;     /* 14px — table cells, secondary UI copy */
+  --text-base: 0.9375rem;  /* 15px — body ledger copy */
+  --text-lg: 1.125rem;     /* 18px — card headings */
+  --text-xl: 1.375rem;     /* 22px — section titles */
+  --text-2xl: 1.75rem;     /* 28px — page titles */
+  --text-3xl: 2.25rem;     /* 36px — primary KPI display numerals */
+
+  --leading-tight: 1.25;
+  --leading-snug: 1.375;
+  --leading-normal: 1.5;
+  --leading-relaxed: 1.625;
+
+  /* === 11. Spacing Scale (4px micro / 8pt structural grid) === */
+  --space-1: 0.25rem;  /* 4px */
+  --space-2: 0.5rem;   /* 8px */
+  --space-3: 0.75rem;  /* 12px */
+  --space-4: 1rem;     /* 16px */
+  --space-5: 1.25rem;  /* 20px */
+  --space-6: 1.5rem;   /* 24px */
+  --space-8: 2rem;     /* 32px */
+  --space-10: 2.5rem;  /* 40px */
+  --space-12: 3rem;    /* 48px */
+
+  /* === 12. Layout & Sizing === */
+  --container-max: 90rem;   /* 1440px — Split-view command center */
+  --topbar-height: 4rem;    /* 64px — Header + Role Switcher + Quota */
+  --control-height-sm: 2rem;    /* 32px */
+  --control-height-md: 2.5rem;  /* 40px */
+  --control-height-lg: 2.75rem; /* 44px — WCAG/Mobile tap target */
+
+  /* === 13. Border Radius === */
+  --radius-sm: 0.375rem;  /* 6px — chips, inline code, table tags */
+  --radius-md: 0.5rem;    /* 8px — buttons, inputs, trace rows */
+  --radius-lg: 0.75rem;   /* 12px — ledger cards, HITL card */
+  --radius-xl: 1rem;      /* 16px — modal dialogs, banner shells */
+  --radius-full: 9999px;  /* status pills, avatars */
+
+  /* === 14. Elevation (Border-first ledger aesthetic; minimal shadows) === */
+  --shadow-none: none;
+  --shadow-card: 0 1px 2px rgba(31, 36, 32, 0.04);
+  --shadow-card-hover: 0 4px 12px rgba(31, 36, 32, 0.06);
+  --shadow-modal: 0 12px 32px rgba(31, 36, 32, 0.14);
+
+  /* === 15. Motion & Transitions === */
+  --duration-fast: 150ms;
+  --duration-base: 220ms;
+  --duration-slow: 350ms;
+  --ease-standard: cubic-bezier(0.2, 0, 0, 1);
+
+  /* === 16. Z-Index Layers === */
+  --z-base: 0;
+  --z-sticky: 20;
+  --z-dropdown: 40;
+  --z-modal: 60;
+  --z-toast: 80;
+}
+
+/* === Base Ledger Utilities === */
+.ledger-tabular {
+  font-variant-numeric: tabular-nums;
+  font-feature-settings: "tnum" 1, "cv02" 1;
+}
+
+.ledger-mono-num {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+/* Accessible keyboard focus ring (never use bare outline: none without replacement) */
+.ledger-focus-ring:focus-visible {
+  outline: 2px solid var(--color-border-focus);
+  outline-offset: 2px;
+}
+
+/* Respect user motion preferences */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}

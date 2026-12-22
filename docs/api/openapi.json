@@ -1,0 +1,1377 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "DerwiGo API",
+    "version": "0.1.0-baseline",
+    "summary": "Kontrak API Baseline — Agen AI Mitigasi Risiko Stok & Pengadaan Kuliner Multi-Cabang",
+    "description": "Kontrak baseline Epik 0 (E0-02) yang memetakan kebutuhan fungsional FR-01 s.d. FR-15 dan aturan RULE-01 s.d. RULE-12 dari PRD.md. Mulai E1-S1, file ini diperbarui otomatis dari FastAPI melalui `python scripts/export_openapi.py`."
+  },
+  "servers": [
+    {
+      "url": "http://localhost:8000",
+      "description": "Development FastAPI lokal"
+    },
+    {
+      "url": "https://api.derwigo.example",
+      "description": "Placeholder production Railway/Render"
+    }
+  ],
+  "tags": [
+    { "name": "System", "description": "Health check server & koneksi DB" },
+    { "name": "Demo & Quota", "description": "Read-only preview, aktivasi Demo 1-Klik, reset simulasi, & kuota Q1 (FR-01, FR-03, FR-13)" },
+    { "name": "Master Data", "description": "CRUD Cabang, Bahan Baku, dan Pemasok Mock API (FR-03, FR-14, FR-15, RULE-11)" },
+    { "name": "Inventory & POS", "description": "Batch FEFO dan simulasi penjualan POS manual (FR-03, FR-04, FR-14)" },
+    { "name": "AI Agent & SSE", "description": "What-If Simulator, aliran SSE 5 Tool Thought Trace, & Retry checkpoint (FR-04, FR-05, FR-06, FR-10)" },
+    { "name": "HITL Queue", "description": "Kartu Keputusan Approve, Edit & Approve (MANUAL_OVERRIDE), Reject re-plan max 2x, & Pre-Flight Check (FR-07..FR-09)" },
+    { "name": "Logistics", "description": "Tiket transfer internal IN_TRANSIT -> RECEIVED & Purchase Orders (FR-09, FR-11)" },
+    { "name": "Mock Supplier Webhook", "description": "Endpoint internal pemasok simulasi idempoten dengan Idempotency-Key UUID (RULE-10)" },
+    { "name": "Audit Logs", "description": "Jejak audit kronologis append-only per sesi simulasi (FR-12, RULE-12)" }
+  ],
+  "paths": {
+    "/api/health": {
+      "get": {
+        "tags": ["System"],
+        "operationId": "getHealth",
+        "summary": "Cek kesehatan backend FastAPI & PostgreSQL",
+        "responses": {
+          "200": {
+            "description": "Server & database sehat",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/HealthResponse" }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/demo/status": {
+      "get": {
+        "tags": ["Demo & Quota"],
+        "operationId": "getDemoStatus",
+        "summary": "Ambil status sesi demo, sisa kuota Q1 (5/sesi, 40/hari), cooldown 10s, & status Mode Replay",
+        "parameters": [
+          { "$ref": "#/components/parameters/DemoSessionHeader" }
+        ],
+        "responses": {
+          "200": {
+            "description": "Status sesi dan kuota terkini",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/DemoStatusResponse" }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/demo/activate": {
+      "post": {
+        "tags": ["Demo & Quota"],
+        "operationId": "activateDemoSession",
+        "summary": "Aktifkan Sesi Demo 1-Klik tanpa layar login pemblokir (FR-01, RULE-02)",
+        "responses": {
+          "200": {
+            "description": "Sesi demo aktif dan token sesi dikembalikan",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/DemoActivateResponse" }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/demo/reset": {
+      "post": {
+        "tags": ["Demo & Quota"],
+        "operationId": "resetSimulationData",
+        "summary": "Reset stok batch, log POS, antrean HITL, tiket transfer, PO, & Audit Log ke baseline demo bersih (FR-03, RULE-12)",
+        "parameters": [
+          { "$ref": "#/components/parameters/DemoSessionHeader" }
+        ],
+        "responses": {
+          "200": {
+            "description": "Data simulasi berhasil direset",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/MessageResponse" }
+              }
+            }
+          },
+          "401": { "$ref": "#/components/responses/UnauthorizedDemoError" }
+        }
+      }
+    },
+    "/api/branches": {
+      "get": {
+        "tags": ["Master Data"],
+        "operationId": "listBranches",
+        "summary": "Daftar seluruh cabang beserta ringkasan kesehatan stok",
+        "responses": {
+          "200": {
+            "description": "Daftar cabang",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": { "$ref": "#/components/schemas/BranchSummary" }
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": ["Master Data"],
+        "operationId": "createBranch",
+        "summary": "Tambah data master cabang baru (FR-15)",
+        "parameters": [{ "$ref": "#/components/parameters/DemoSessionHeader" }],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/BranchCreate" }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Cabang dibuat",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/BranchSummary" }
+              }
+            }
+          },
+          "401": { "$ref": "#/components/responses/UnauthorizedDemoError" },
+          "422": { "$ref": "#/components/responses/ValidationError" }
+        }
+      }
+    },
+    "/api/branches/{branch_id}": {
+      "put": {
+        "tags": ["Master Data"],
+        "operationId": "updateBranch",
+        "summary": "Ubah data master cabang (FR-15)",
+        "parameters": [
+          { "$ref": "#/components/parameters/DemoSessionHeader" },
+          { "$ref": "#/components/parameters/BranchIdPath" }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/BranchCreate" }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Cabang diperbarui",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/BranchSummary" }
+              }
+            }
+          },
+          "401": { "$ref": "#/components/responses/UnauthorizedDemoError" },
+          "404": { "$ref": "#/components/responses/NotFoundError" }
+        }
+      },
+      "delete": {
+        "tags": ["Master Data"],
+        "operationId": "deleteBranch",
+        "summary": "Hapus cabang (ditolak 409 bila masih terikat batch aktif / PENDING_APPROVAL / IN_TRANSIT — RULE-11)",
+        "parameters": [
+          { "$ref": "#/components/parameters/DemoSessionHeader" },
+          { "$ref": "#/components/parameters/BranchIdPath" }
+        ],
+        "responses": {
+          "200": {
+            "description": "Cabang dihapus",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/MessageResponse" }
+              }
+            }
+          },
+          "401": { "$ref": "#/components/responses/UnauthorizedDemoError" },
+          "404": { "$ref": "#/components/responses/NotFoundError" },
+          "409": { "$ref": "#/components/responses/IntegrityConflictError" }
+        }
+      }
+    },
+    "/api/ingredients": {
+      "get": {
+        "tags": ["Master Data"],
+        "operationId": "listIngredients",
+        "summary": "Daftar katalog bahan baku segar beserta umur simpan & safety stock",
+        "responses": {
+          "200": {
+            "description": "Daftar bahan baku",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": { "$ref": "#/components/schemas/Ingredient" }
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": ["Master Data"],
+        "operationId": "createIngredient",
+        "summary": "Tambah bahan baku baru (FR-15)",
+        "parameters": [{ "$ref": "#/components/parameters/DemoSessionHeader" }],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/IngredientCreate" }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Bahan baku dibuat",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/Ingredient" }
+              }
+            }
+          },
+          "401": { "$ref": "#/components/responses/UnauthorizedDemoError" },
+          "422": { "$ref": "#/components/responses/ValidationError" }
+        }
+      }
+    },
+    "/api/ingredients/{ingredient_id}": {
+      "put": {
+        "tags": ["Master Data"],
+        "operationId": "updateIngredient",
+        "summary": "Ubah data bahan baku (FR-15)",
+        "parameters": [
+          { "$ref": "#/components/parameters/DemoSessionHeader" },
+          { "$ref": "#/components/parameters/IngredientIdPath" }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/IngredientCreate" }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Bahan baku diperbarui",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/Ingredient" }
+              }
+            }
+          },
+          "401": { "$ref": "#/components/responses/UnauthorizedDemoError" },
+          "404": { "$ref": "#/components/responses/NotFoundError" }
+        }
+      },
+      "delete": {
+        "tags": ["Master Data"],
+        "operationId": "deleteIngredient",
+        "summary": "Hapus bahan baku (ditolak 409 bila masih terikat batch aktif / PENDING_APPROVAL / IN_TRANSIT — RULE-11)",
+        "parameters": [
+          { "$ref": "#/components/parameters/DemoSessionHeader" },
+          { "$ref": "#/components/parameters/IngredientIdPath" }
+        ],
+        "responses": {
+          "200": {
+            "description": "Bahan baku dihapus",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/MessageResponse" }
+              }
+            }
+          },
+          "401": { "$ref": "#/components/responses/UnauthorizedDemoError" },
+          "404": { "$ref": "#/components/responses/NotFoundError" },
+          "409": { "$ref": "#/components/responses/IntegrityConflictError" }
+        }
+      }
+    },
+    "/api/suppliers": {
+      "get": {
+        "tags": ["Master Data"],
+        "operationId": "listSuppliers",
+        "summary": "Daftar pemasok simulasi (Mock API) beserta harga, MOQ, dan lead time (FR-14)",
+        "responses": {
+          "200": {
+            "description": "Daftar pemasok",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": { "$ref": "#/components/schemas/Supplier" }
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": ["Master Data"],
+        "operationId": "createSupplier",
+        "summary": "Tambah pemasok simulasi baru (FR-15)",
+        "parameters": [{ "$ref": "#/components/parameters/DemoSessionHeader" }],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/SupplierCreate" }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Pemasok dibuat",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/Supplier" }
+              }
+            }
+          },
+          "401": { "$ref": "#/components/responses/UnauthorizedDemoError" },
+          "422": { "$ref": "#/components/responses/ValidationError" }
+        }
+      }
+    },
+    "/api/suppliers/{supplier_id}": {
+      "put": {
+        "tags": ["Master Data"],
+        "operationId": "updateSupplier",
+        "summary": "Ubah data pemasok simulasi (FR-15)",
+        "parameters": [
+          { "$ref": "#/components/parameters/DemoSessionHeader" },
+          { "$ref": "#/components/parameters/SupplierIdPath" }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/SupplierCreate" }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Pemasok diperbarui",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/Supplier" }
+              }
+            }
+          },
+          "401": { "$ref": "#/components/responses/UnauthorizedDemoError" },
+          "404": { "$ref": "#/components/responses/NotFoundError" }
+        }
+      },
+      "delete": {
+        "tags": ["Master Data"],
+        "operationId": "deleteSupplier",
+        "summary": "Hapus pemasok (ditolak 409 bila masih terikat PENDING_APPROVAL / PO aktif — RULE-11)",
+        "parameters": [
+          { "$ref": "#/components/parameters/DemoSessionHeader" },
+          { "$ref": "#/components/parameters/SupplierIdPath" }
+        ],
+        "responses": {
+          "200": {
+            "description": "Pemasok dihapus",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/MessageResponse" }
+              }
+            }
+          },
+          "401": { "$ref": "#/components/responses/UnauthorizedDemoError" },
+          "404": { "$ref": "#/components/responses/NotFoundError" },
+          "409": { "$ref": "#/components/responses/IntegrityConflictError" }
+        }
+      }
+    },
+    "/api/batches": {
+      "get": {
+        "tags": ["Inventory & POS"],
+        "operationId": "listBatches",
+        "summary": "Daftar batch stok per cabang & bahan, diurutkan FEFO (expires_at ASC)",
+        "parameters": [
+          {
+            "name": "branch_id",
+            "in": "query",
+            "required": false,
+            "schema": { "type": "string" }
+          },
+          {
+            "name": "ingredient_id",
+            "in": "query",
+            "required": false,
+            "schema": { "type": "string" }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Daftar batch stok FEFO",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": { "$ref": "#/components/schemas/InventoryBatch" }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/sales-logs": {
+      "get": {
+        "tags": ["Inventory & POS"],
+        "operationId": "listSalesLogs",
+        "summary": "Riwayat transaksi penjualan POS sintetis (FR-14)",
+        "parameters": [
+          {
+            "name": "branch_id",
+            "in": "query",
+            "required": false,
+            "schema": { "type": "string" }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Daftar log penjualan POS",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": { "$ref": "#/components/schemas/SalesLog" }
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": ["Inventory & POS"],
+        "operationId": "recordManualSale",
+        "summary": "Suntikkan transaksi POS manual & opsional picu evaluasi Agen AI (FR-04)",
+        "parameters": [{ "$ref": "#/components/parameters/DemoSessionHeader" }],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/SalesLogCreate" }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Transaksi POS tersimpan (dan run_id agen bila dipicu)",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/SalesLogResponse" }
+              }
+            }
+          },
+          "401": { "$ref": "#/components/responses/UnauthorizedDemoError" },
+          "422": { "$ref": "#/components/responses/ValidationError" }
+        }
+      }
+    },
+    "/api/agent/what-if": {
+      "post": {
+        "tags": ["AI Agent & SSE"],
+        "operationId": "triggerWhatIfSimulation",
+        "summary": "Picu skenario What-If Simulator untuk memulai 5 tool deterministik agen (atau Mode Replay bila kuota habis)",
+        "parameters": [{ "$ref": "#/components/parameters/DemoSessionHeader" }],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/WhatIfRequest" }
+            }
+          }
+        },
+        "responses": {
+          "202": {
+            "description": "Evaluasi agen dimulai — lanjutkan streaming ke SSE endpoint",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/AgentRunStartResponse" }
+              }
+            }
+          },
+          "401": { "$ref": "#/components/responses/UnauthorizedDemoError" },
+          "429": { "$ref": "#/components/responses/QuotaExceededError" }
+        }
+      }
+    },
+    "/api/agent/runs/{run_id}/stream": {
+      "get": {
+        "tags": ["AI Agent & SSE"],
+        "operationId": "streamAgentThoughtTrace",
+        "summary": "Aliran real-time Server-Sent Events (SSE) untuk Agent Thought Trace (5 Tool Calling)",
+        "parameters": [
+          {
+            "name": "run_id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string", "format": "uuid" }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Stream event SSE (text/event-stream) berisi payload AgentTraceEvent",
+            "content": {
+              "text/event-stream": {
+                "schema": { "$ref": "#/components/schemas/AgentTraceEvent" }
+              }
+            }
+          },
+          "404": { "$ref": "#/components/responses/NotFoundError" }
+        }
+      }
+    },
+    "/api/agent/runs/{run_id}/retry": {
+      "post": {
+        "tags": ["AI Agent & SSE"],
+        "operationId": "retryAgentRun",
+        "summary": "Lanjutkan evaluasi agen dari checkpoint DB terakhir bila terjadi timeout/error API (FR-10, RULE-10)",
+        "parameters": [
+          { "$ref": "#/components/parameters/DemoSessionHeader" },
+          {
+            "name": "run_id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string", "format": "uuid" }
+          }
+        ],
+        "responses": {
+          "202": {
+            "description": "Proses Retry dijadwalkan dari checkpoint terakhir",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/AgentRunStartResponse" }
+              }
+            }
+          },
+          "401": { "$ref": "#/components/responses/UnauthorizedDemoError" },
+          "404": { "$ref": "#/components/responses/NotFoundError" }
+        }
+      }
+    },
+    "/api/hitl/queue": {
+      "get": {
+        "tags": ["HITL Queue"],
+        "operationId": "listHitlQueue",
+        "summary": "Daftar draf keputusan HITL (PENDING_APPROVAL / riwayat)",
+        "parameters": [
+          {
+            "name": "status",
+            "in": "query",
+            "required": false,
+            "schema": { "$ref": "#/components/schemas/HitlStatus" }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Daftar kartu keputusan HITL",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": { "$ref": "#/components/schemas/HitlDraft" }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/hitl/queue/{draft_id}": {
+      "get": {
+        "tags": ["HITL Queue"],
+        "operationId": "getHitlDraft",
+        "summary": "Detail 1 draf Kartu Keputusan HITL beserta perbandingan transfer FEFO vs MOQ pemasok",
+        "parameters": [{ "$ref": "#/components/parameters/DraftIdPath" }],
+        "responses": {
+          "200": {
+            "description": "Detail kartu keputusan HITL",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/HitlDraft" }
+              }
+            }
+          },
+          "404": { "$ref": "#/components/responses/NotFoundError" }
+        }
+      }
+    },
+    "/api/hitl/queue/{draft_id}/approve": {
+      "post": {
+        "tags": ["HITL Queue"],
+        "operationId": "approveHitlDraft",
+        "summary": "Approve draf HITL — wajib lolos Pre-Flight State Check (snapshot_timestamp & umur simpan >= 12 jam) lalu kirim PO idempoten & buat tiket IN_TRANSIT",
+        "parameters": [
+          { "$ref": "#/components/parameters/DemoSessionHeader" },
+          { "$ref": "#/components/parameters/DraftIdPath" }
+        ],
+        "responses": {
+          "200": {
+            "description": "Draf disetujui, PO & tiket transfer diterbitkan",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/HitlActionResponse" }
+              }
+            }
+          },
+          "401": { "$ref": "#/components/responses/UnauthorizedDemoError" },
+          "404": { "$ref": "#/components/responses/NotFoundError" },
+          "409": { "$ref": "#/components/responses/PreFlightStaleError" }
+        }
+      }
+    },
+    "/api/hitl/queue/{draft_id}/override": {
+      "post": {
+        "tags": ["HITL Queue"],
+        "operationId": "overrideHitlDraft",
+        "summary": "Edit & Approve inline — tetap diizinkan bila melewati batas risiko setelah konfirmasi eksplisit dengan cap MANUAL_OVERRIDE di Audit Log (FR-08, RULE-07)",
+        "parameters": [
+          { "$ref": "#/components/parameters/DemoSessionHeader" },
+          { "$ref": "#/components/parameters/DraftIdPath" }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/HitlOverrideRequest" }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Override dieksekusi & ditandai MANUAL_OVERRIDE",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/HitlActionResponse" }
+              }
+            }
+          },
+          "401": { "$ref": "#/components/responses/UnauthorizedDemoError" },
+          "404": { "$ref": "#/components/responses/NotFoundError" },
+          "409": { "$ref": "#/components/responses/PreFlightStaleError" }
+        }
+      }
+    },
+    "/api/hitl/queue/{draft_id}/reject": {
+      "post": {
+        "tags": ["HITL Queue"],
+        "operationId": "rejectHitlDraft",
+        "summary": "Reject draf HITL dengan alasan koreksi — memicu re-planning agen maks 2x sebelum mode penyesuaian manual (FR-08, RULE-08)",
+        "parameters": [
+          { "$ref": "#/components/parameters/DemoSessionHeader" },
+          { "$ref": "#/components/parameters/DraftIdPath" }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/HitlRejectRequest" }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Penolakan dicatat; mengembalikan run_id re-plan baru atau flag manual_fallback=true pada penolakan ke-3",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/HitlRejectResponse" }
+              }
+            }
+          },
+          "401": { "$ref": "#/components/responses/UnauthorizedDemoError" },
+          "404": { "$ref": "#/components/responses/NotFoundError" }
+        }
+      }
+    },
+    "/api/logistics/transfers": {
+      "get": {
+        "tags": ["Logistics"],
+        "operationId": "listTransferTickets",
+        "summary": "Daftar tiket transfer internal antar-cabang terkunci batch_id FEFO (FR-11)",
+        "parameters": [
+          {
+            "name": "branch_id",
+            "in": "query",
+            "required": false,
+            "schema": { "type": "string" }
+          },
+          {
+            "name": "status",
+            "in": "query",
+            "required": false,
+            "schema": { "$ref": "#/components/schemas/TransferStatus" }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Daftar tiket transfer",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": { "$ref": "#/components/schemas/TransferTicket" }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/logistics/transfers/{ticket_id}/receive": {
+      "post": {
+        "tags": ["Logistics"],
+        "operationId": "confirmTransferReceived",
+        "summary": "Konfirmasi Barang Diterima oleh Kepala Dapur Cabang (IN_TRANSIT -> RECEIVED, menambah stok cabang penerima) (FR-11)",
+        "parameters": [
+          { "$ref": "#/components/parameters/DemoSessionHeader" },
+          {
+            "name": "ticket_id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string", "format": "uuid" }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Tiket berubah menjadi RECEIVED dan stok diperbarui",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/TransferTicket" }
+              }
+            }
+          },
+          "401": { "$ref": "#/components/responses/UnauthorizedDemoError" },
+          "404": { "$ref": "#/components/responses/NotFoundError" },
+          "409": { "$ref": "#/components/responses/IntegrityConflictError" }
+        }
+      }
+    },
+    "/api/logistics/purchase-orders": {
+      "get": {
+        "tags": ["Logistics"],
+        "operationId": "listPurchaseOrders",
+        "summary": "Daftar Purchase Order (PO) ke pemasok simulasi beserta Idempotency Key UUID",
+        "responses": {
+          "200": {
+            "description": "Daftar Purchase Order",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": { "$ref": "#/components/schemas/PurchaseOrder" }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/mock-suppliers/catalog": {
+      "get": {
+        "tags": ["Mock Supplier Webhook"],
+        "operationId": "getMockSupplierCatalog",
+        "summary": "Katalog harga darurat/kontrak, MOQ, dan lead time dari pemasok simulasi internal",
+        "parameters": [
+          {
+            "name": "ingredient_id",
+            "in": "query",
+            "required": false,
+            "schema": { "type": "string" }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Daftar penawaran katalog pemasok",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": { "$ref": "#/components/schemas/Supplier" }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/mock-suppliers/webhook/po": {
+      "post": {
+        "tags": ["Mock Supplier Webhook"],
+        "operationId": "receiveMockPoWebhook",
+        "summary": "Mock Webhook penerima PO yang idempoten menggunakan header Idempotency-Key (UUID) (RULE-10)",
+        "parameters": [
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "schema": { "type": "string", "format": "uuid" }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/MockPoWebhookRequest" }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "PO diterima (atau respons duplikat idempoten aman dikembalikan)",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/PurchaseOrder" }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/audit-logs": {
+      "get": {
+        "tags": ["Audit Logs"],
+        "operationId": "listAuditLogs",
+        "summary": "Riwayat kronologis append-only keputusan HITL, MANUAL_OVERRIDE, Pre-Flight Check, & Idempotency Key (FR-12, RULE-12)",
+        "parameters": [
+          {
+            "name": "event_type",
+            "in": "query",
+            "required": false,
+            "schema": { "type": "string" }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": { "type": "integer", "minimum": 1, "maximum": 200, "default": 50 }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Daftar baris Audit Log kronologis",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": { "$ref": "#/components/schemas/AuditLogEntry" }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "parameters": {
+      "DemoSessionHeader": {
+        "name": "X-Demo-Session",
+        "in": "header",
+        "required": false,
+        "description": "Token sesi Demo 1-Klik aktif (wajib pada seluruh endpoint mutasi dan pemanggilan agen).",
+        "schema": { "type": "string" }
+      },
+      "BranchIdPath": {
+        "name": "branch_id",
+        "in": "path",
+        "required": true,
+        "schema": { "type": "string" }
+      },
+      "IngredientIdPath": {
+        "name": "ingredient_id",
+        "in": "path",
+        "required": true,
+        "schema": { "type": "string" }
+      },
+      "SupplierIdPath": {
+        "name": "supplier_id",
+        "in": "path",
+        "required": true,
+        "schema": { "type": "string" }
+      },
+      "DraftIdPath": {
+        "name": "draft_id",
+        "in": "path",
+        "required": true,
+        "schema": { "type": "string", "format": "uuid" }
+      }
+    },
+    "responses": {
+      "UnauthorizedDemoError": {
+        "description": "Sesi Demo 1-Klik belum diaktifkan",
+        "content": {
+          "application/json": {
+            "schema": { "$ref": "#/components/schemas/ErrorResponse" }
+          }
+        }
+      },
+      "NotFoundError": {
+        "description": "Entitas tidak ditemukan",
+        "content": {
+          "application/json": {
+            "schema": { "$ref": "#/components/schemas/ErrorResponse" }
+          }
+        }
+      },
+      "IntegrityConflictError": {
+        "description": "Operasi ditolak karena pelanggaran integritas referensial atau status tidak valid",
+        "content": {
+          "application/json": {
+            "schema": { "$ref": "#/components/schemas/ErrorResponse" }
+          }
+        }
+      },
+      "PreFlightStaleError": {
+        "description": "Pre-Flight State Check gagal (snapshot_timestamp basi atau sisa umur simpan < 12 jam — RULE-09)",
+        "content": {
+          "application/json": {
+            "schema": { "$ref": "#/components/schemas/ErrorResponse" }
+          }
+        }
+      },
+      "QuotaExceededError": {
+        "description": "Kuota sesi (5 run) atau cooldown 10 detik aktif (RULE-03)",
+        "content": {
+          "application/json": {
+            "schema": { "$ref": "#/components/schemas/ErrorResponse" }
+          }
+        }
+      },
+      "ValidationError": {
+        "description": "Validasi payload Pydantic gagal",
+        "content": {
+          "application/json": {
+            "schema": { "$ref": "#/components/schemas/ErrorResponse" }
+          }
+        }
+      }
+    },
+    "schemas": {
+      "StockHealthBadge": {
+        "type": "string",
+        "enum": ["SAFE", "EXPIRING_SOON", "CRITICAL"]
+      },
+      "HitlStatus": {
+        "type": "string",
+        "enum": ["PENDING_APPROVAL", "APPROVED", "MANUAL_OVERRIDE", "REJECTED", "STALE_REPLAN_REQUIRED"]
+      },
+      "TransferStatus": {
+        "type": "string",
+        "enum": ["IN_TRANSIT", "RECEIVED"]
+      },
+      "RiskBadge": {
+        "type": "string",
+        "enum": ["SAFE", "EXPIRING_SOON", "PENDING_APPROVAL", "IN_TRANSIT", "RECEIVED", "MANUAL_OVERRIDE", "WASTE_RISK_WARNING", "REPLAY_MODE"]
+      },
+      "AgentToolName": {
+        "type": "string",
+        "enum": [
+          "audit_inventory_and_pos",
+          "evaluate_internal_transfer",
+          "compare_supplier_catalog",
+          "calculate_shelf_life_procurement",
+          "stage_operational_drafts"
+        ]
+      },
+      "ErrorResponse": {
+        "type": "object",
+        "required": ["code", "message"],
+        "properties": {
+          "code": { "type": "string" },
+          "message": { "type": "string" },
+          "detail": { "type": ["object", "null"] }
+        }
+      },
+      "MessageResponse": {
+        "type": "object",
+        "required": ["message"],
+        "properties": {
+          "message": { "type": "string" }
+        }
+      },
+      "HealthResponse": {
+        "type": "object",
+        "required": ["status", "database"],
+        "properties": {
+          "status": { "type": "string", "example": "ok" },
+          "database": { "type": "string", "example": "connected" }
+        }
+      },
+      "DemoStatusResponse": {
+        "type": "object",
+        "required": [
+          "session_active",
+          "session_runs_used",
+          "session_runs_limit",
+          "daily_runs_used",
+          "daily_runs_limit",
+          "cooldown_remaining_seconds",
+          "replay_mode"
+        ],
+        "properties": {
+          "session_active": { "type": "boolean" },
+          "session_runs_used": { "type": "integer", "minimum": 0 },
+          "session_runs_limit": { "type": "integer", "example": 5 },
+          "daily_runs_used": { "type": "integer", "minimum": 0 },
+          "daily_runs_limit": { "type": "integer", "example": 40 },
+          "cooldown_remaining_seconds": { "type": "integer", "minimum": 0 },
+          "replay_mode": { "type": "boolean" }
+        }
+      },
+      "DemoActivateResponse": {
+        "type": "object",
+        "required": ["session_token", "role_default", "status"],
+        "properties": {
+          "session_token": { "type": "string" },
+          "role_default": { "type": "string", "example": "MANAGER" },
+          "demo_credentials_note": { "type": "string" },
+          "status": { "$ref": "#/components/schemas/DemoStatusResponse" }
+        }
+      },
+      "BranchCreate": {
+        "type": "object",
+        "required": ["code", "name", "location"],
+        "properties": {
+          "code": { "type": "string", "example": "CBG-A" },
+          "name": { "type": "string", "example": "Dapur Pusat Kemang" },
+          "location": { "type": "string", "example": "Jakarta Selatan" },
+          "transfer_cost_base_idr": { "type": "number", "minimum": 0, "default": 25000 }
+        }
+      },
+      "BranchSummary": {
+        "type": "object",
+        "required": ["id", "code", "name", "location", "health_status", "expiring_batch_count"],
+        "properties": {
+          "id": { "type": "string" },
+          "code": { "type": "string" },
+          "name": { "type": "string" },
+          "location": { "type": "string" },
+          "transfer_cost_base_idr": { "type": "number" },
+          "health_status": { "$ref": "#/components/schemas/StockHealthBadge" },
+          "expiring_batch_count": { "type": "integer" },
+          "critical_ingredient_count": { "type": "integer" }
+        }
+      },
+      "IngredientCreate": {
+        "type": "object",
+        "required": ["sku", "name", "unit", "default_shelf_life_hours", "safety_stock_qty", "unit_cost_idr"],
+        "properties": {
+          "sku": { "type": "string", "example": "BHM-01" },
+          "name": { "type": "string", "example": "Fillet Salmon Segar" },
+          "unit": { "type": "string", "example": "kg" },
+          "default_shelf_life_hours": { "type": "integer", "minimum": 12, "maximum": 240, "example": 72 },
+          "safety_stock_qty": { "type": "number", "minimum": 0, "example": 5 },
+          "unit_cost_idr": { "type": "number", "minimum": 0, "example": 185000 }
+        }
+      },
+      "Ingredient": {
+        "allOf": [
+          { "$ref": "#/components/schemas/IngredientCreate" },
+          {
+            "type": "object",
+            "required": ["id"],
+            "properties": {
+              "id": { "type": "string" }
+            }
+          }
+        ]
+      },
+      "SupplierCreate": {
+        "type": "object",
+        "required": ["name", "tier", "unit_price_idr", "moq_qty", "lead_time_hours"],
+        "properties": {
+          "name": { "type": "string", "example": "CV Segar Nusantara" },
+          "tier": { "type": "string", "enum": ["PRIMARY", "BACKUP", "EMERGENCY"] },
+          "ingredient_id": { "type": ["string", "null"] },
+          "unit_price_idr": { "type": "number", "minimum": 0 },
+          "moq_qty": { "type": "number", "minimum": 0 },
+          "lead_time_hours": { "type": "integer", "minimum": 1 }
+        }
+      },
+      "Supplier": {
+        "allOf": [
+          { "$ref": "#/components/schemas/SupplierCreate" },
+          {
+            "type": "object",
+            "required": ["id", "is_mock_api"],
+            "properties": {
+              "id": { "type": "string" },
+              "is_mock_api": { "type": "boolean", "default": true }
+            }
+          }
+        ]
+      },
+      "InventoryBatch": {
+        "type": "object",
+        "required": [
+          "batch_id",
+          "branch_id",
+          "ingredient_id",
+          "remaining_qty",
+          "expires_at",
+          "hours_to_expiry",
+          "status_badge"
+        ],
+        "properties": {
+          "batch_id": { "type": "string" },
+          "branch_id": { "type": "string" },
+          "branch_name": { "type": "string" },
+          "ingredient_id": { "type": "string" },
+          "ingredient_name": { "type": "string" },
+          "remaining_qty": { "type": "number" },
+          "unit": { "type": "string" },
+          "received_at": { "type": "string", "format": "date-time" },
+          "expires_at": { "type": "string", "format": "date-time" },
+          "hours_to_expiry": { "type": "number" },
+          "status_badge": { "$ref": "#/components/schemas/RiskBadge" }
+        }
+      },
+      "SalesLogCreate": {
+        "type": "object",
+        "required": ["branch_id", "ingredient_id", "qty_used"],
+        "properties": {
+          "branch_id": { "type": "string" },
+          "ingredient_id": { "type": "string" },
+          "qty_used": { "type": "number", "exclusiveMinimum": 0 },
+          "note": { "type": "string" },
+          "trigger_agent": { "type": "boolean", "default": false }
+        }
+      },
+      "SalesLog": {
+        "type": "object",
+        "required": ["id", "branch_id", "ingredient_id", "qty_used", "recorded_at"],
+        "properties": {
+          "id": { "type": "string" },
+          "branch_id": { "type": "string" },
+          "ingredient_id": { "type": "string" },
+          "qty_used": { "type": "number" },
+          "note": { "type": ["string", "null"] },
+          "recorded_at": { "type": "string", "format": "date-time" }
+        }
+      },
+      "SalesLogResponse": {
+        "type": "object",
+        "required": ["sale"],
+        "properties": {
+          "sale": { "$ref": "#/components/schemas/SalesLog" },
+          "agent_run_id": { "type": ["string", "null"], "format": "uuid" }
+        }
+      },
+      "WhatIfRequest": {
+        "type": "object",
+        "required": ["scenario_code"],
+        "properties": {
+          "scenario_code": {
+            "type": "string",
+            "enum": ["DEMAND_SPIKE_DELAY", "EXPIRY_SURPLUS_RESCUE", "MOQ_WASTE_TRAP", "CUSTOM"]
+          },
+          "target_branch_id": { "type": ["string", "null"] },
+          "target_ingredient_id": { "type": ["string", "null"] },
+          "demand_multiplier": { "type": "number", "minimum": 1, "default": 2.0 },
+          "reject_feedback": { "type": ["string", "null"] }
+        }
+      },
+      "AgentRunStartResponse": {
+        "type": "object",
+        "required": ["run_id", "stream_url", "mode"],
+        "properties": {
+          "run_id": { "type": "string", "format": "uuid" },
+          "stream_url": { "type": "string" },
+          "mode": { "type": "string", "enum": ["LIVE_GEMINI", "REPLAY_MODE"] },
+          "checkpoint_step": { "type": "integer", "minimum": 0, "maximum": 5 }
+        }
+      },
+      "AgentTraceEvent": {
+        "type": "object",
+        "required": ["run_id", "step_index", "tool_name", "status", "summary", "timestamp"],
+        "properties": {
+          "run_id": { "type": "string", "format": "uuid" },
+          "step_index": { "type": "integer", "minimum": 1, "maximum": 5 },
+          "tool_name": { "$ref": "#/components/schemas/AgentToolName" },
+          "status": { "type": "string", "enum": ["RUNNING", "COMPLETED", "FAILED", "INTERRUPTED_HITL", "REPLAYED"] },
+          "summary": { "type": "string" },
+          "tool_output": { "type": ["object", "null"] },
+          "draft_id": { "type": ["string", "null"], "format": "uuid" },
+          "replay_mode": { "type": "boolean", "default": false },
+          "timestamp": { "type": "string", "format": "date-time" }
+        }
+      },
+      "HitlDraft": {
+        "type": "object",
+        "required": [
+          "draft_id",
+          "run_id",
+          "status",
+          "snapshot_timestamp",
+          "target_branch_id",
+          "ingredient_id",
+          "net_deficit_qty",
+          "reject_count",
+          "badges"
+        ],
+        "properties": {
+          "draft_id": { "type": "string", "format": "uuid" },
+          "run_id": { "type": "string", "format": "uuid" },
+          "status": { "$ref": "#/components/schemas/HitlStatus" },
+          "snapshot_timestamp": { "type": "string", "format": "date-time" },
+          "target_branch_id": { "type": "string" },
+          "source_branch_id": { "type": ["string", "null"] },
+          "locked_batch_id": { "type": ["string", "null"] },
+          "ingredient_id": { "type": "string" },
+          "net_deficit_qty": { "type": "number" },
+          "proposed_transfer_qty": { "type": "number", "default": 0 },
+          "estimated_transfer_cost_idr": { "type": "number", "default": 0 },
+          "saved_waste_value_idr": { "type": "number", "default": 0 },
+          "proposed_supplier_id": { "type": ["string", "null"] },
+          "proposed_po_qty": { "type": "number", "default": 0 },
+          "estimated_po_cost_idr": { "type": "number", "default": 0 },
+          "waste_risk_warning": { "type": "boolean", "default": false },
+          "reject_count": { "type": "integer", "minimum": 0, "maximum": 3 },
+          "badges": {
+            "type": "array",
+            "items": { "$ref": "#/components/schemas/RiskBadge" }
+          },
+          "reasoning_summary": { "type": "string" }
+        }
+      },
+      "HitlOverrideRequest": {
+        "type": "object",
+        "required": ["confirm_manual_override", "reason"],
+        "properties": {
+          "proposed_transfer_qty": { "type": ["number", "null"], "minimum": 0 },
+          "proposed_supplier_id": { "type": ["string", "null"] },
+          "proposed_po_qty": { "type": ["number", "null"], "minimum": 0 },
+          "confirm_manual_override": { "type": "boolean" },
+          "reason": { "type": "string", "minLength": 5 }
+        }
+      },
+      "HitlRejectRequest": {
+        "type": "object",
+        "required": ["reason"],
+        "properties": {
+          "reason": { "type": "string", "minLength": 5 }
+        }
+      },
+      "HitlActionResponse": {
+        "type": "object",
+        "required": ["draft_id", "status", "preflight_passed", "snapshot_timestamp"],
+        "properties": {
+          "draft_id": { "type": "string", "format": "uuid" },
+          "status": { "$ref": "#/components/schemas/HitlStatus" },
+          "preflight_passed": { "type": "boolean" },
+          "snapshot_timestamp": { "type": "string", "format": "date-time" },
+          "transfer_ticket_id": { "type": ["string", "null"], "format": "uuid" },
+          "purchase_order_id": { "type": ["string", "null"], "format": "uuid" },
+          "idempotency_key": { "type": ["string", "null"], "format": "uuid" }
+        }
+      },
+      "HitlRejectResponse": {
+        "type": "object",
+        "required": ["draft_id", "reject_count", "manual_fallback"],
+        "properties": {
+          "draft_id": { "type": "string", "format": "uuid" },
+          "reject_count": { "type": "integer", "minimum": 1, "maximum": 3 },
+          "manual_fallback": { "type": "boolean" },
+          "replan_run_id": { "type": ["string", "null"], "format": "uuid" },
+          "message": { "type": "string" }
+        }
+      },
+      "TransferTicket": {
+        "type": "object",
+        "required": [
+          "ticket_id",
+          "source_branch_id",
+          "target_branch_id",
+          "locked_batch_id",
+          "ingredient_id",
+          "qty",
+          "status"
+        ],
+        "properties": {
+          "ticket_id": { "type": "string", "format": "uuid" },
+          "source_branch_id": { "type": "string" },
+          "target_branch_id": { "type": "string" },
+          "locked_batch_id": { "type": "string" },
+          "ingredient_id": { "type": "string" },
+          "qty": { "type": "number" },
+          "status": { "$ref": "#/components/schemas/TransferStatus" },
+          "created_at": { "type": "string", "format": "date-time" },
+          "received_at": { "type": ["string", "null"], "format": "date-time" }
+        }
+      },
+      "PurchaseOrder": {
+        "type": "object",
+        "required": [
+          "po_id",
+          "supplier_id",
+          "target_branch_id",
+          "ingredient_id",
+          "qty",
+          "total_cost_idr",
+          "idempotency_key",
+          "status"
+        ],
+        "properties": {
+          "po_id": { "type": "string", "format": "uuid" },
+          "supplier_id": { "type": "string" },
+          "target_branch_id": { "type": "string" },
+          "ingredient_id": { "type": "string" },
+          "qty": { "type": "number" },
+          "total_cost_idr": { "type": "number" },
+          "idempotency_key": { "type": "string", "format": "uuid" },
+          "duplicate_prevented": { "type": "boolean", "default": false },
+          "status": { "type": "string", "example": "SENT_TO_MOCK_WEBHOOK" },
+          "created_at": { "type": "string", "format": "date-time" }
+        }
+      },
+      "MockPoWebhookRequest": {
+        "type": "object",
+        "required": ["supplier_id", "target_branch_id", "ingredient_id", "qty", "total_cost_idr"],
+        "properties": {
+          "supplier_id": { "type": "string" },
+          "target_branch_id": { "type": "string" },
+          "ingredient_id": { "type": "string" },
+          "qty": { "type": "number", "exclusiveMinimum": 0 },
+          "total_cost_idr": { "type": "number", "minimum": 0 }
+        }
+      },
+      "AuditLogEntry": {
+        "type": "object",
+        "required": ["id", "event_type", "actor_role", "summary", "created_at"],
+        "properties": {
+          "id": { "type": "string", "format": "uuid" },
+          "event_type": { "type": "string" },
+          "actor_role": { "type": "string", "enum": ["MANAGER", "KITCHEN_HEAD", "AI_AGENT", "SYSTEM"] },
+          "summary": { "type": "string" },
+          "snapshot_timestamp": { "type": ["string", "null"], "format": "date-time" },
+          "idempotency_key": { "type": ["string", "null"], "format": "uuid" },
+          "manual_override": { "type": "boolean", "default": false },
+          "reject_reason": { "type": ["string", "null"] },
+          "metadata": { "type": ["object", "null"] },
+          "created_at": { "type": "string", "format": "date-time" }
+        }
+      }
+    }
+  }
+}

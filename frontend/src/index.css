@@ -1,0 +1,70 @@
+@import "tailwindcss";
+@import "./styles/design-tokens.css";
+
+@theme inline {
+  --color-bg-canvas: var(--color-bg-canvas);
+  --color-bg-subtle: var(--color-bg-subtle);
+  --color-bg-card: var(--color-bg-card);
+  --color-bg-inset: var(--color-bg-inset);
+  --color-border-subtle: var(--color-border-subtle);
+  --color-border-strong: var(--color-border-strong);
+  --color-text-primary: var(--color-text-primary);
+  --color-text-secondary: var(--color-text-secondary);
+  --color-text-muted: var(--color-text-muted);
+  --color-emerald-50: var(--color-emerald-50);
+  --color-emerald-100: var(--color-emerald-100);
+  --color-emerald-200: var(--color-emerald-200);
+  --color-emerald-600: var(--color-emerald-600);
+  --color-emerald-700: var(--color-emerald-700);
+  --color-amber-50: var(--color-amber-50);
+  --color-amber-200: var(--color-amber-200);
+  --color-amber-700: var(--color-amber-700);
+  --color-danger-50: var(--color-danger-50);
+  --color-danger-200: var(--color-danger-200);
+  --color-danger-600: var(--color-danger-600);
+  --color-danger-700: var(--color-danger-700);
+  --font-display: var(--font-display);
+  --font-sans: var(--font-sans);
+  --font-mono: var(--font-mono);
+}
+
+html,
+body {
+  margin: 0;
+  background-color: var(--color-bg-canvas);
+  color: var(--color-text-primary);
+  font-family: var(--font-sans);
+  -webkit-font-smoothing: antialiased;
+}
+
+.badge-safe {
+  background-color: var(--badge-safe-bg);
+  color: var(--badge-safe-text);
+  border-color: var(--badge-safe-border);
+}
+
+.badge-pending {
+  background-color: var(--badge-pending-bg);
+  color: var(--badge-pending-text);
+  border-color: var(--badge-pending-border);
+}
+
+.badge-override {
+  background-color: var(--badge-override-bg);
+  color: var(--badge-override-text);
+  border-color: var(--badge-override-border);
+}
+
+.ledger-card {
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-card);
+}
+
+.ledger-panel {
+  border-radius: var(--radius-md);
+}
+
+.ledger-btn {
+  height: var(--control-height-lg);
+  border-radius: var(--radius-md);
+}

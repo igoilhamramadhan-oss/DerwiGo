@@ -1,0 +1,130 @@
+import { render, screen, waitFor } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+
+import App from '../App';
+import { fetchHealth, getApiBaseUrl } from '../lib/api';
+
+function mockJsonResponse(body: unknown, status: number): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { 'Content-Type': 'application/json' },
+  });
+}
+
+afterEach(() => {
+  vi.restoreAllMocks();
+});
+
+describe('API client helpers (Issue #3 / E1-S1b)', () => {
+  it('removes trailing slashes from VITE_API_BASE_URL and falls back to localhost', () => {
+    expect(getApiBaseUrl('http://localhost:8000///')).toBe('http://localhost:8000');
+    expect(getApiBaseUrl('')).toBe('http://localhost:8000');
+    expect(getApiBaseUrl('https://api.derwigo.example/')).toBe(
+      'https://api.derwigo.example',
+    );
+  });
+
+  it('classifies AbortError as a friendly timeout status', async () => {
+    const abortError = new DOMException('Aborted', 'AbortError');
+    vi.stubGlobal('fetch', vi.fn().mockRejectedValue(abortError));
+
+    const result = await fetchHealth('http://localhost:8000');
+    expect(result.kind).toBe('timeout');
+    expect(result.message).toMatch(/8 detik/i);
+  });
+});
+
+describe('DerwiGo App shell health states', () => {
+  it('shows loading state while checking backend health and disables retry button', async () => {
+    let resolveFetch: (res: Response) => void = () => {};
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(
+        () =>
+          new Promise<Response>((resolve) => {
+            resolveFetch = resolve;
+          }),
+      ),
+    );
+
+    render(<App />);
+
+    expect(screen.getByText(/memeriksa koneksi backend/i)).toBeInTheDocument();
+    expect(
+      screen.getByRole('button', { name: /coba hubungkan ulang/i }),
+    ).toBeDisabled();
+
+    resolveFetch(mockJsonResponse({ status: 'ok', database: 'connected' }, 200));
+    await waitFor(() => {
+      expect(screen.getByText('CONNECTED')).toBeInTheDocument();
+    });
+  });
+
+  it('renders CONNECTED badge when backend returns 200 ok', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi
+        .fn()
+        .mockResolvedValue(
+          mockJsonResponse({ status: 'ok', database: 'connected' }, 200),
+        ),
+    );
+
+    render(<App />);
+
+    await waitFor(() => {
+      expect(screen.getByText('CONNECTED')).toBeInTheDocument();
+    });
+    expect(
+      screen.getByText(/Backend FastAPI & PostgreSQL Neon terhubung/i),
+    ).toBeInTheDocument();
+  });
+
+  it('renders DEGRADED state safely when backend returns 503', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi
+        .fn()
+        .mockResolvedValue(
+          mockJsonResponse({ status: 'degraded', database: 'unavailable' }, 503),
+        ),
+    );
+
+    render(<App />);
+
+    await waitFor(() => {
+      expect(screen.getByText('DEGRADED')).toBeInTheDocument();
+    });
+    expect(
+      screen.getByText(/database belum terhubung/i),
+    ).toBeInTheDocument();
+    expect(screen.queryByText(/Traceback/i)).not.toBeInTheDocument();
+  });
+
+  it('recovers from offline error when user clicks Coba Hubungkan Ulang', async () => {
+    const user = userEvent.setup();
+    const fetchMock = vi
+      .fn()
+      .mockRejectedValueOnce(new TypeError('Failed to fetch'))
+      .mockResolvedValueOnce(
+        mockJsonResponse({ status: 'ok', database: 'connected' }, 200),
+      );
+    vi.stubGlobal('fetch', fetchMock);
+
+    render(<App />);
+
+    await waitFor(() => {
+      expect(screen.getByText('OFFLINE')).toBeInTheDocument();
+    });
+
+    await user.click(
+      screen.getByRole('button', { name: /coba hubungkan ulang/i }),
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText('CONNECTED')).toBeInTheDocument();
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+});

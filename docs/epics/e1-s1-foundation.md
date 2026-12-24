@@ -21,9 +21,10 @@ Story `E1-S1` merupakan *blocking prerequisite* bagi seluruh fitur Epik 1–3 (`
   4. Frontend mengimpor `docs/design/design-tokens.css` (*Warm Culinary Ledger*) tanpa mengubah nilai hex terverifikasi WCAG AA/AAA.
 
 ## 3. Master Checklist Pelaksanaan
-- [ ] **Fase 1 (`E1-S1a`):** Bootstrap Backend FastAPI, koneksi PostgreSQL Neon (`pool_pre_ping`), migrasi awal Alembic 9 tabel inti, *idempotent seeder*, `GET /api/health`, & `pytest` smoke tests (Target Modul: `backend/`, `.gitignore`) — Status: In Progress (Issue #1)
+- [x] **Fase 1 (`E1-S1a`):** Bootstrap Backend FastAPI, koneksi PostgreSQL Neon (`pool_pre_ping`), migrasi awal Alembic 9 tabel inti, *idempotent seeder*, `GET /api/health`, & `pytest` smoke tests (Target Modul: `backend/`, `.gitignore`) — Status: Selesai / Siap PR (Issue #1)
 - [ ] **Fase 2 (`E1-S1b`):** Bootstrap Frontend React (Vite + TypeScript + Tailwind), integrasi `docs/design/design-tokens.css`, cek koneksi `/api/health`, & `Vitest` smoke test (Target Modul: `frontend/`) — Status: Backlog
 
 ## 4. Log Perjalanan, Utang Teknis, & Keputusan Penting
 - **2026-12-22:** `E1-S1` dipecah (*Split-Story*) menjadi `E1-S1a` (BE+DB+Seeder) dan `E1-S1b` (FE Shell). Dipilih **SQLAlchemy 2.0 + Alembic** atas `create_all()` agar perubahan kolom di `E1-S3`, `E2-S1`, `E2-S2`, dan `E3-S1` aman di Neon tanpa *drop* database.
+- **2026-12-24 (`E1-S1a` `/review`):** Fase 1 lulus `ruff`, `compileall`, & `pytest` unit (`6 passed, 4 skipped`). **Handoff & Catatan Terbuka:** (1) Sebelum merge PR `#1` (`P1` wajib 1 *Peer Approval*), jalankan `alembic upgrade head`, `python -m backend.app.seed` 2×, dan `pytest` dengan `TEST_DATABASE_URL` di branch Neon uji. (2) Lanjut **Fase 2 (`E1-S1b`)** untuk bootstrap `frontend/` React Vite + Tailwind + `docs/design/design-tokens.css` (`VITE_API_BASE_URL` ke `http://localhost:8000`).
 - **Catatan Handoff Antar-Fase:** Validasi wajib `GEMINI_API_KEY` dan tabel tambahan seperti `agent_runs` / `quota_state` (jika diperlukan) sengaja ditunda ke `E1-S3` dan `E3-S1` lewat revisi migrasi Alembic baru. Saat `E1-S1b` dimulai, pastikan menyalin/mengimpor `docs/design/design-tokens.css` dan menyiapkan `VITE_API_BASE_URL` di `frontend/.env.example`.

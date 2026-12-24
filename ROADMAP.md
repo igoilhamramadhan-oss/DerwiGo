@@ -20,7 +20,7 @@
 > 🛡️ Mulai Epik 1–3, setiap item WAJIB masuk lewat `/feature-spec` (tautkan `(Issue #X)`) dan hanya dicentang `- [x]` setelah lulus `/review`.
 
 - [ ] **E1-S1** *(Blocking Prerequisite)* **[Covers: FR-03, RULE-11]** — Inisialisasi struktur proyek React (Vite + TypeScript + Tailwind) & Python FastAPI + PostgreSQL, skema tabel inti, serta *seeder* data sintetis 3 cabang, 5–8 bahan baku segar per `batch_id`, dan 3 pemasok (*Mock API*). — *(Prasasti: [`docs/epics/e1-s1-foundation.md`](./docs/epics/e1-s1-foundation.md))*
-  - [ ] **E1-S1a** Bootstrap Backend FastAPI, SQLAlchemy 2.0 + Alembic (9 tabel inti Neon), *idempotent seeder*, `GET /api/health`, & `pytest` smoke tests (Issue #1)
+  - [x] **E1-S1a** Bootstrap Backend FastAPI, SQLAlchemy 2.0 + Alembic (9 tabel inti Neon), *idempotent seeder*, `GET /api/health`, & `pytest` smoke tests (Issue #1)
   - [ ] **E1-S1b** Bootstrap Frontend React (Vite + TypeScript + Tailwind), integrasi `design-tokens.css`, cek koneksi `/api/health`, & `Vitest` smoke test *(Backlog)*
 - [ ] **E1-S2** *(Depends: E1-S1)* **[Covers: FR-01, FR-02, RULE-01, RULE-02]** — Kerangka navigasi 4 menu ringkas (`/`, `/inventory`, `/logistics`, `/audit-logs`), tampilan awal *read-only preview* + aktivasi **Akun Demo 1-Klik**, dan sakelar *Role Switcher* (Manajer Operasional ↔ Kepala Dapur Cabang).
 - [ ] **E1-S3** *(Depends: E1-S1)* **[Covers: FR-05, FR-06, RULE-04, RULE-05]** — Mesin **5 Tool Deterministik** (*audit burn rate & batch FEFO*, *evaluasi transfer antar-cabang anti-waste*, *komparasi katalog Mock API pemasok*, *kalkulasi batas umur simpan vs MOQ + `WASTE_RISK_WARNING`*, *staging draft `PENDING_APPROVAL`*) beserta orkestrasi **Gemini Tool Calling** dan aliran SSE.

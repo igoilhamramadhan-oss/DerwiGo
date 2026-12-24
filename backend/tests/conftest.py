@@ -51,8 +51,10 @@ def failing_db_override() -> Generator[FailingSessionStub, None, None]:
 
 @pytest.fixture()
 def test_database_url() -> str:
-    """Read TEST_DATABASE_URL (separate Neon branch) or skip integration test cleanly."""
-    url = os.getenv("TEST_DATABASE_URL", "").strip()
+    """Read TEST_DATABASE_URL from env or backend/.env, or skip cleanly."""
+    from backend.app.config import get_settings
+
+    url = (os.getenv("TEST_DATABASE_URL") or get_settings().test_database_url).strip()
     if not url:
         pytest.skip(
             "TEST_DATABASE_URL belum diset. Isi dengan URL branch Neon uji terpisah "
@@ -67,6 +69,7 @@ def db_session(test_database_url: str) -> Generator[Any, None, None]:
     from sqlalchemy import create_engine
     from sqlalchemy.orm import sessionmaker
 
+    from backend.app import models  # noqa: F401 — ensure ORM models register on Base.metadata
     from backend.app.config import normalize_database_url
     from backend.app.database import Base
 

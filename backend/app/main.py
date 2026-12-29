@@ -4,19 +4,21 @@ from __future__ import annotations
 
 from typing import Annotated
 
-from fastapi import Depends, FastAPI, Header
+from fastapi import Depends, FastAPI, Header, Request
+from fastapi.encoders import jsonable_encoder
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
-from sqlalchemy import select, text
-from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy import text
+from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from backend.app.config import get_settings
 from backend.app.database import get_db
 from backend.app.demo_session import activate_demo_session, get_demo_status
-from backend.app.models import Branch
+from backend.app.dependencies import ApiError
+from backend.app.routers import inventory, master_data, mock_suppliers
 from backend.app.schemas import (
-    BranchSummary,
     DemoActivateResponse,
     DemoStatusResponse,
     ErrorResponse,
@@ -40,9 +42,48 @@ app.add_middleware(
 )
 
 
+@app.exception_handler(ApiError)
+def handle_api_error(_request: Request, exc: ApiError) -> JSONResponse:
+    """Render domain errors consistently as ErrorResponse without leaking internals."""
+    return JSONResponse(
+        status_code=exc.status_code,
+        content=ErrorResponse(
+            code=exc.code,
+            message=exc.message,
+            detail=exc.detail,
+        ).model_dump(),
+    )
+
+
+@app.exception_handler(RequestValidationError)
+def handle_validation_error(_request: Request, exc: RequestValidationError) -> JSONResponse:
+    """Render Pydantic/FastAPI 422 errors in the same ErrorResponse contract."""
+    return JSONResponse(
+        status_code=422,
+        content=ErrorResponse(
+            code="VALIDATION_ERROR",
+            message="Data input tidak valid. Periksa kembali field yang dikirim.",
+            detail={"errors": jsonable_encoder(exc.errors())},
+        ).model_dump(),
+    )
+
+
+@app.exception_handler(IntegrityError)
+def handle_integrity_error(_request: Request, _exc: IntegrityError) -> JSONResponse:
+    """Fallback sanitizer so unexpected DB constraint errors never leak raw SQL as 500."""
+    return JSONResponse(
+        status_code=409,
+        content=ErrorResponse(
+            code="INTEGRITY_CONFLICT",
+            message="Operasi ditolak karena konflik batasan integritas data di database.",
+        ).model_dump(),
+    )
+
+
 @app.get(
     "/api/health",
     tags=["System"],
+    operation_id="getHealth",
     response_model=HealthResponse,
     responses={503: {"model": HealthResponse}},
     summary="Cek kesehatan backend FastAPI & PostgreSQL",
@@ -64,48 +105,10 @@ def get_health(
     return HealthResponse(status="ok", database="connected")
 
 
-@app.get(
-    "/api/branches",
-    tags=["Master Data"],
-    response_model=list[BranchSummary],
-    responses={503: {"model": ErrorResponse}},
-    summary="Daftar seluruh cabang terurut kode beserta ringkasan awal kesehatan stok",
-)
-def list_branches(
-    db: Annotated[Session, Depends(get_db)],
-) -> list[BranchSummary] | JSONResponse:
-    """Return ordered synthetic branches for Role Switcher and overview pages."""
-    try:
-        branches = list(
-            db.execute(select(Branch).order_by(Branch.code.asc())).scalars().all()
-        )
-    except SQLAlchemyError:
-        return JSONResponse(
-            status_code=503,
-            content=ErrorResponse(
-                code="DATABASE_UNAVAILABLE",
-                message="Daftar cabang sementara tidak dapat dimuat dari database.",
-            ).model_dump(),
-        )
-
-    return [
-        BranchSummary(
-            id=branch.id,
-            code=branch.code,
-            name=branch.name,
-            location=branch.location,
-            transfer_cost_base_idr=float(branch.transfer_cost_base_idr),
-            health_status="SAFE",
-            expiring_batch_count=0,
-            critical_ingredient_count=0,
-        )
-        for branch in branches
-    ]
-
-
 @app.post(
     "/api/demo/activate",
     tags=["Demo & Quota"],
+    operation_id="activateDemoSession",
     response_model=DemoActivateResponse,
     summary="Aktifkan Sesi Demo 1-Klik tanpa layar login pemblokir (FR-01, RULE-02)",
 )
@@ -117,6 +120,7 @@ def post_demo_activate() -> DemoActivateResponse:
 @app.get(
     "/api/demo/status",
     tags=["Demo & Quota"],
+    operation_id="getDemoStatus",
     response_model=DemoStatusResponse,
     summary="Ambil status sesi demo & kuota awal Q1 berdasarkan header X-Demo-Session",
 )
@@ -125,3 +129,8 @@ def get_demo_session_status(
 ) -> DemoStatusResponse:
     """Check whether the provided X-Demo-Session token is active."""
     return get_demo_status(x_demo_session)
+
+
+app.include_router(master_data.router)
+app.include_router(inventory.router)
+app.include_router(mock_suppliers.router)

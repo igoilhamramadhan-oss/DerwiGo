@@ -110,6 +110,86 @@
         }
       }
     },
+    "/api/demo/reset": {
+      "post": {
+        "tags": [
+          "Demo & Quota"
+        ],
+        "summary": "Reset seluruh 9 tabel simulasi ke kondisi awal bersih + bersihkan agent runs (FR-03, RULE-12)",
+        "description": "Restore synthetic baseline atomically while keeping active demo session & quota intact.",
+        "operationId": "resetDemoSimulation",
+        "parameters": [
+          {
+            "name": "X-Demo-Session",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Demo-Session"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DemoResetResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/agent/what-if": {
       "post": {
         "tags": [
@@ -1484,6 +1564,238 @@
           }
         }
       }
+    },
+    "/api/hitl/queue": {
+      "get": {
+        "tags": [
+          "HITL Approval"
+        ],
+        "summary": "Daftar antrean Kartu Keputusan HITL (terurut terbaru, mode read-only preview)",
+        "operationId": "listHitlQueue",
+        "parameters": [
+          {
+            "name": "status",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "PENDING_APPROVAL",
+                    "APPROVED",
+                    "MANUAL_OVERRIDE",
+                    "REJECTED",
+                    "STALE_REPLAN_REQUIRED"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Status"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/HitlDraftResponse"
+                  },
+                  "title": "Response Listhitlqueue"
+                }
+              }
+            }
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        }
+      }
+    },
+    "/api/hitl/{draft_id}": {
+      "get": {
+        "tags": [
+          "HITL Approval"
+        ],
+        "summary": "Detail satu draf Kartu Keputusan HITL lengkap dengan nama master",
+        "operationId": "getHitlDraft",
+        "parameters": [
+          {
+            "name": "draft_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Draft Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HitlDraftResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        }
+      }
+    },
+    "/api/hitl/{draft_id}/approve": {
+      "post": {
+        "tags": [
+          "HITL Approval"
+        ],
+        "summary": "Sahkan draf HITL PENDING_APPROVAL menjadi APPROVED + catat AuditLog atomik (FR-07)",
+        "operationId": "approveHitlDraft",
+        "parameters": [
+          {
+            "name": "draft_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Draft Id"
+            }
+          },
+          {
+            "name": "X-Demo-Session",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Demo-Session"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HitlApproveResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        }
+      }
     }
   },
   "components": {
@@ -1670,6 +1982,29 @@
         ],
         "title": "DemoActivateResponse"
       },
+      "DemoResetResponse": {
+        "properties": {
+          "message": {
+            "type": "string",
+            "title": "Message"
+          },
+          "reset_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Reset At"
+          },
+          "counts": {
+            "$ref": "#/components/schemas/ResetCounts"
+          }
+        },
+        "type": "object",
+        "required": [
+          "message",
+          "reset_at",
+          "counts"
+        ],
+        "title": "DemoResetResponse"
+      },
       "DemoStatusResponse": {
         "properties": {
           "session_active": {
@@ -1773,6 +2108,230 @@
           "database"
         ],
         "title": "HealthResponse"
+      },
+      "HitlApproveResponse": {
+        "properties": {
+          "draft": {
+            "$ref": "#/components/schemas/HitlDraftResponse"
+          },
+          "audit_log_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Audit Log Id"
+          },
+          "message": {
+            "type": "string",
+            "title": "Message"
+          },
+          "transfer_ticket_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Transfer Ticket Id"
+          },
+          "purchase_order_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Purchase Order Id"
+          }
+        },
+        "type": "object",
+        "required": [
+          "draft",
+          "audit_log_id",
+          "message"
+        ],
+        "title": "HitlApproveResponse"
+      },
+      "HitlDraftResponse": {
+        "properties": {
+          "draft_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Draft Id"
+          },
+          "run_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Run Id"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "PENDING_APPROVAL",
+              "APPROVED",
+              "MANUAL_OVERRIDE",
+              "REJECTED",
+              "STALE_REPLAN_REQUIRED"
+            ],
+            "title": "Status"
+          },
+          "snapshot_timestamp": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Snapshot Timestamp"
+          },
+          "target_branch_id": {
+            "type": "string",
+            "title": "Target Branch Id"
+          },
+          "target_branch_name": {
+            "type": "string",
+            "title": "Target Branch Name"
+          },
+          "source_branch_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source Branch Id"
+          },
+          "source_branch_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source Branch Name"
+          },
+          "locked_batch_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Locked Batch Id"
+          },
+          "ingredient_id": {
+            "type": "string",
+            "title": "Ingredient Id"
+          },
+          "ingredient_name": {
+            "type": "string",
+            "title": "Ingredient Name"
+          },
+          "ingredient_unit": {
+            "type": "string",
+            "title": "Ingredient Unit"
+          },
+          "net_deficit_qty": {
+            "type": "number",
+            "title": "Net Deficit Qty"
+          },
+          "proposed_transfer_qty": {
+            "type": "number",
+            "title": "Proposed Transfer Qty"
+          },
+          "estimated_transfer_cost_idr": {
+            "type": "number",
+            "title": "Estimated Transfer Cost Idr"
+          },
+          "saved_waste_value_idr": {
+            "type": "number",
+            "title": "Saved Waste Value Idr"
+          },
+          "proposed_supplier_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Proposed Supplier Id"
+          },
+          "proposed_supplier_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Proposed Supplier Name"
+          },
+          "proposed_po_qty": {
+            "type": "number",
+            "title": "Proposed Po Qty"
+          },
+          "estimated_po_cost_idr": {
+            "type": "number",
+            "title": "Estimated Po Cost Idr"
+          },
+          "waste_risk_warning": {
+            "type": "boolean",
+            "title": "Waste Risk Warning"
+          },
+          "reject_count": {
+            "type": "integer",
+            "title": "Reject Count"
+          },
+          "badges": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Badges"
+          },
+          "reasoning_summary": {
+            "type": "string",
+            "title": "Reasoning Summary"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Created At"
+          }
+        },
+        "type": "object",
+        "required": [
+          "draft_id",
+          "run_id",
+          "status",
+          "snapshot_timestamp",
+          "target_branch_id",
+          "target_branch_name",
+          "ingredient_id",
+          "ingredient_name",
+          "ingredient_unit",
+          "net_deficit_qty",
+          "proposed_transfer_qty",
+          "estimated_transfer_cost_idr",
+          "saved_waste_value_idr",
+          "proposed_po_qty",
+          "estimated_po_cost_idr",
+          "waste_risk_warning",
+          "reject_count",
+          "badges",
+          "reasoning_summary",
+          "created_at"
+        ],
+        "title": "HitlDraftResponse"
       },
       "IngredientCreate": {
         "properties": {
@@ -1987,6 +2546,59 @@
           "message"
         ],
         "title": "MessageResponse"
+      },
+      "ResetCounts": {
+        "properties": {
+          "branches": {
+            "type": "integer",
+            "title": "Branches"
+          },
+          "ingredients": {
+            "type": "integer",
+            "title": "Ingredients"
+          },
+          "suppliers": {
+            "type": "integer",
+            "title": "Suppliers"
+          },
+          "batches": {
+            "type": "integer",
+            "title": "Batches"
+          },
+          "sales_logs": {
+            "type": "integer",
+            "title": "Sales Logs"
+          },
+          "hitl_queue": {
+            "type": "integer",
+            "title": "Hitl Queue"
+          },
+          "transfer_tickets": {
+            "type": "integer",
+            "title": "Transfer Tickets"
+          },
+          "purchase_orders": {
+            "type": "integer",
+            "title": "Purchase Orders"
+          },
+          "audit_logs": {
+            "type": "integer",
+            "title": "Audit Logs"
+          }
+        },
+        "type": "object",
+        "required": [
+          "branches",
+          "ingredients",
+          "suppliers",
+          "batches",
+          "sales_logs",
+          "hitl_queue",
+          "transfer_tickets",
+          "purchase_orders",
+          "audit_logs"
+        ],
+        "title": "ResetCounts"
       },
       "SalesLogCreate": {
         "properties": {

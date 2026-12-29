@@ -1,140 +1,155 @@
-# [TECH SPEC] [FEAT] Issue #8: E1-S3 Mesin 5 Tool Deterministik, Gemini Tool Calling, & Streaming SSE
-- **Target GitHub Issue:** #8
-- **Branch Terkait:** `feature/issue-8-ai-5-tools-sse`
-- **Traceability (`PRD.md`):** `[Covers: FR-05, FR-06, RULE-04, RULE-05, RULE-06]`
-- **Arsip Permanen:** `docs/specs/issue-08-feat-ai-5-tools-sse.md`
-- **Status Pedagogy Review (CS50 3-Sumbu):** 🟢 SIAP LANJUT *(seluruh 5 temuan review telah dirapikan)*
+# [TECH SPEC] [FEAT] Issue #11: Backend API Antrean HITL, Approve Dasar & Audit Log, serta Reset Data Simulasi Penuh (E1-S4a)
+- **Target GitHub Issue:** #11
+- **Branch Terkait:** `feature/issue-11-backend-hitl-reset-api`
+- **Traceability (`PRD.md`):** `[Covers: FR-03, FR-07, RULE-02, RULE-06, RULE-12]`
+- **Arsip Permanen:** `docs/specs/issue-11-feat-backend-hitl-reset-api.md`
+- **Status Pedagogy Review (CS50 3-Sumbu):** 🟢 SIAP LANJUT *(seluruh 4 temuan CS50 Pedagogy Review telah dirapikan)*
 
 ---
 
 ## 1. Tujuan & Pijakan Fakta Repositori
-Membangun otak operasional backend **DerwiGo** berupa **5 fungsi kalkulasi stok & pengadaan deterministik** (`backend/app/tools.py`), **orkestrator `google-genai` *Tool Calling* + streaming SSE** (`backend/app/agent.py`), serta 3 endpoint FastAPI (`GET /api/suppliers`, `POST /api/agent/what-if`, `GET /api/agent/runs/{run_id}/stream`) yang berhenti wajib pada status `PENDING_APPROVAL` di tabel `hitl_queue` tanpa menyentuh `batches`, `transfer_tickets`, maupun `purchase_orders` (`RULE-06`).
+Menyediakan 4 operasi REST API backend **DerwiGo** untuk menutup gerbang **Human-in-the-Loop (HITL) dasar** dan pemulihan panggung demo (`E1-S4a`, Fase 1 dari [`docs/epics/e1-s4-command-center.md`](docs/epics/e1-s4-command-center.md)):
+1. `GET /api/hitl/queue` *(opsional `?status=`)* — baca daftar antrean HITL *server-enriched* untuk mode *read-only preview* & layar komando (`/`).
+2. `GET /api/hitl/{draft_id}` — baca detail 1 draf HITL *server-enriched*.
+3. `POST /api/hitl/{draft_id}/approve` — pengesahan draf `PENDING_APPROVAL` → `APPROVED` + pencatatan tepat 1 baris `AuditLog` secara atomik.
+4. `POST /api/demo/reset` — pembersihan & pemulihan penuh 9 tabel ke kondisi baseline sintetis bersih + `clear_agent_runs()` pasca-commit.
 
 - **Fakta Audit Fisik (🟢 Verified):**
-  - **Live PostgreSQL Neon (via MCP `postgres`) & ORM:** [`backend/app/models.py`](../../backend/app/models.py) mengonfirmasi 9 tabel inti aktif (`branches: 3`, `ingredients: 6`, `suppliers: 3`, `batches: 9`, `sales_logs: 5`, `hitl_queue: 0`). Kolom `hitl_queue` menyimpan tepat 1 `source_branch_id` dan 1 `locked_batch_id` (nullable FK), serta index `ix_batches_fefo` sudah terpasang pada `(branch_id, ingredient_id, expires_at)`.
-  - **Seeder Baseline:** [`backend/app/seed.py`](../../backend/app/seed.py) mengisi 3 pemasok *cross-ingredient* (`SUP-PRIMARY` MOQ 10 / 1.00×, `SUP-BACKUP` MOQ 5 / 1.18×, `SUP-EMERGENCY` MOQ 0 / 1.35×) dengan `unit_price_idr = 0.00`; `CBG-A` defisit Salmon (`3.00 kg` vs *safety stock* `5.00 kg`, `sales_logs` `8.00 kg`), `CBG-B` surplus Salmon (`14.00 kg`, kedaluwarsa ~30 jam, `sales_logs` `1.50 kg`); dan 4 bahan lain (`BHM-SUSU`, `BHM-TOMAT`, `BHM-SELADA`, `BHM-SAPI`) belum memiliki baris `sales_logs`.
-  - **Lingkungan Python & Pola Eksisting:** `backend/.venv` memakai **Python 3.10.6** (wajib `datetime.now(timezone.utc)`, bukan `datetime.UTC`). [`backend/requirements.txt`](../../backend/requirements.txt) belum memasang `google-genai`; [`backend/app/config.py`](../../backend/app/config.py) belum membaca `GEMINI_API_KEY`; [`backend/app/database.py`](../../backend/app/database.py) sudah menyediakan `get_session_factory()`; [`backend/app/demo_session.py`](../../backend/app/demo_session.py) memakai *in-memory store* (`_ACTIVE_SESSIONS`) + `get_demo_status()`.
-  - **Kontrak OpenAPI:** [`docs/api/openapi.json`](../api/openapi.json) sudah mengunci `Supplier`, `WhatIfRequest`, `AgentRunStartResponse` (`mode`: `LIVE_GEMINI | REPLAY_MODE`), `AgentTraceEvent`, dan `AgentToolName`.
+  - **Live PostgreSQL Neon (via MCP `postgres`) & ORM:** [`backend/app/models.py`](backend/app/models.py) mengonfirmasi seluruh 9 tabel aktif (`branches: 3`, `ingredients: 6`, `suppliers: 3`, `batches: 9`, `sales_logs: 5`, `hitl_queue: 0`, `transfer_tickets: 0`, `purchase_orders: 0`, `audit_logs: 0`). Seluruh *Foreign Key* memakai `ON DELETE RESTRICT`, `hitl_queue.status` dijaga `ck_hitl_queue_valid_status` (`PENDING_APPROVAL`, `APPROVED`, `MANUAL_OVERRIDE`, `REJECTED`, `STALE_REPLAN_REQUIRED`), dan tabel `audit_logs` **tidak memiliki kolom `draft_id` maupun `run_id`** (keterlacakan forensik disimpan di `metadata_json` bertipe `JSONB`).
+  - **Pola Router, Guard, & Error Handling:** [`backend/app/routers/master_data.py`](backend/app/routers/master_data.py) dan [`backend/app/routers/inventory.py`](backend/app/routers/inventory.py) menggunakan pola *thin router* dengan `dependencies=[Depends(require_demo_session)]` dari [`backend/app/dependencies.py`](backend/app/dependencies.py) (`401 DEMO_SESSION_REQUIRED`) serta `ApiError` yang dirender seragam oleh handler [`backend/app/main.py`](backend/app/main.py). Normalisasi waktu lintas-dialek (SQLite `pytest` vs Neon) memakai `ensure_utc()` di [`backend/app/services/inventory_service.py`](backend/app/services/inventory_service.py).
+  - **Kondisi `seed.py` & `agent.py`:** `seed_baseline(session)` di [`backend/app/seed.py`](backend/app/seed.py) saat ini selalu `session.commit()` dan hanya *insert* baris yang hilang (100% bebas dependensi HTTP/FastAPI). Sementara [`backend/app/agent.py`](backend/app/agent.py) menyimpan `_AGENT_RUNS` in-memory dengan *short-lived DB session* per langkah SSE dan belum memiliki helper pengecekan run aktif `RUNNING`.
+  - **Lingkungan Python & Kontrak OpenAPI:** `backend/.venv` menggunakan **Python 3.10.6** (wajib `datetime.now(timezone.utc)` + `# noqa: UP017`, bukan `datetime.UTC`). [`docs/api/openapi.json`](docs/api/openapi.json) saat ini diekspor langsung dari FastAPI menggunakan [`scripts/export_openapi.py`](scripts/export_openapi.py).
+  - **Catatan `conftest.py`:** `FailingSessionStub` di [`backend/tests/conftest.py`](backend/tests/conftest.py) belum mengimplementasikan method `rollback()`; oleh karena itu tes `503` pada `test_hitl_and_reset_api.py` akan memakai stub lokal `FailingRollbackSessionStub` agar `conftest.py` tetap 0 sentuhan dan pemanggilan `rollback()` dapat diverifikasi eksplisit.
 
 ---
 
-## 2. Konsensus Arsitektur Terkunci (Dari `/design-review #8`)
-1. **Manual Multi-Turn Tool Calling + Server-Side `RunContext` (`1A`):** Memakai `google-genai` dengan `automatic_function_calling` dimatikan agar setiap langkah terpancar *real-time* via SSE, dijalankan dalam 1 loop datar 5 langkah (**maksimal 5 *round-trip*** ke Gemini; teks `reasoning_summary` disertakan langsung saat Gemini memanggil tool ke-5 `stage_operational_drafts`). Deklarasi parameter tool Gemini **tidak** menerima argumen angka bebas—seluruh angka `Decimal` mengalir lewat memori Python `RunContext` sehingga 0% halusinasi angka (`RULE-04`, `RULE-05`).
-2. ***Lazy Execution on Stream Connect* + *Short-Lived DB Session* (`2A`):** `POST /api/agent/what-if` memvalidasi `X-Demo-Session` dan eksistensi cabang/bahan lalu langsung return `202 Accepted`. Generator SSE pada `GET /api/agent/runs/{run_id}/stream` menjalankan 5 tool secara linear, menyimpan riwayat event di `run.events` (memutar ulang buffer bila dibuka ulang pada run `INTERRUPTED_HITL` atau `FAILED`, serta menolak `409` bila masih `RUNNING`), dan membuka sesi SQLAlchemy singkat per langkah via `Depends(get_session_factory)` lalu menutupnya sebelum memanggil Gemini (mencegah *Neon idle SSL drop*).
-3. **Formula Deterministik 5 Tool + *In-Memory Scenario Overlay* (`3A`):**
-   - `burn_rate` memakai jendela tetap `SALES_LOOKBACK_HOURS = 24` dengan fallback deterministik `safety_stock_qty / 24` bila 0 log (`burn_rate_source` dicatat jujur di `tool_output`) dan pembulatan eksplisit 2 desimal (`ROUND_HALF_UP`) pada seluruh hasil `Decimal`.
-   - Transfer internal mengunci **1 batch FEFO terbaik** sesuai skema `hitl_queue` yang memenuhi sisa umur simpan `> 14 jam`, stok donor pasca-transfer `> safety_stock_qty + kebutuhan 24j donor`, dan `saved_waste_value_idr > transfer_cost_base_idr`.
-   - Empat preset `WhatIfRequest` menggunakan *read-only overlay* di memori tanpa pernah memutasi tabel operasional (`DEMAND_SPIKE_DELAY`: `CBG-A` + `BHM-SALMON` + `2.0×` + `SUP-PRIMARY` *delayed*; `EXPIRY_SURPLUS_RESCUE`: `CBG-A` + `BHM-SALMON` + `1.0×`; `MOQ_WASTE_TRAP`: `CBG-A` + `BHM-SALMON` + `1.0×` + `SUP-EMERGENCY` *unavailable* agar memicu `WASTE_RISK_WARNING`; `CUSTOM`: mewajibkan `target_branch_id` & `target_ingredient_id` non-kosong (`422` bila kosong) tanpa *overlay*).
-4. ***In-Memory `RunRecord` Registry*, Pemetaan Fallback ke `REPLAY_MODE`, & Stream `EventSource`-Native (`4A`):**
-   - State *checkpoint* (`checkpoint_step: 0..5`, `RunContext`, `events`, `status`) disimpan di *in-memory registry* via helper (`create_agent_run`, `get_agent_run`, `clear_agent_runs`), selaras `demo_session.py` (dengan syarat *deployment* `--workers 1`).
-   - Jika `GEMINI_API_KEY` kosong → berjalan sebagai `mode = "REPLAY_MODE"` (`replay_mode = True`) dengan label jujur di `summary` sambil tetap menjalankan 5 tool Python nyata hingga `hitl_queue`.
-   - Jika `GEMINI_API_KEY` terisi lalu terjadi error/timeout jaringan → berhenti di `status = "FAILED"`, simpan `checkpoint_step` untuk kesiapan `Retry` (`E2-S1`), dan gunakan pesan error manusiawi tersanitasi (dilarang membocorkan `str(exc)` mentah atau `GEMINI_API_KEY`).
-   - `GET /api/agent/runs/{run_id}/stream` menerima `run_id: str` sebagai *capability token* (`404` bila format bukan UUID valid maupun tidak ada di registry) agar langsung kompatibel dengan `new EventSource()` di `E1-S4`.
-5. **Kontrak `GET /api/suppliers` Aditif & Perlindungan OpenAPI (`5A`):** `SupplierResponse` mengembalikan seluruh 8 field wajib `Supplier` di `openapi.json` **plus** field aditif `price_multiplier: float` (*backward-compatible*), serta mendukung query opsional `?ingredient_id=...` untuk menghitung `unit_price_idr` efektif lewat helper yang sama dengan Tool 3. Validasi kontrak memakai `python scripts/export_openapi.py --validate` tanpa menimpa baseline Epik 2–3.
+## 2. Konsensus Arsitektur Terkunci (Dari `/design-review #11`)
+1. **Isu 1 — Conditional Atomic `UPDATE` pada *Approve* Dasar (`Opsi 1`):**
+   - `approve_hitl_draft(db, draft_id)` memverifikasi keberadaan draf (`404 HITL_DRAFT_NOT_FOUND`), lalu mengeksekusi pernyataan lintas-dialek `update(HitlQueue).where(HitlQueue.draft_id == draft_id, HitlQueue.status == "PENDING_APPROVAL").values(status="APPROVED")`.
+   - Bila `result.rowcount != 1`, simpan `current_status = draft.status` **sebelum** memanggil `db.rollback()`, lalu lempar `409 HITL_DRAFT_ALREADY_PROCESSED` (0 `AuditLog` baru). Bila `1`, panggil `db.refresh(draft)`, sisipkan tepat 1 baris `AuditLog` (`event_type="HITL_APPROVED"`, `actor_role="MANAGER"`, `manual_override=False`, `snapshot_timestamp=ensure_utc(draft.snapshot_timestamp)`), lalu lakukan **1 `db.commit()` atomik**; seluruh alur DB dibungkus 1 blok `try ... except SQLAlchemyError:` (`db.rollback()` + `503 DATABASE_UNAVAILABLE`) sembari membiarkan `ApiError` lewat.
+   - *Anti-Spoofing:* Endpoint `POST /api/hitl/{draft_id}/approve` tidak menerima request body; seluruh nilai status, peran, dan `snapshot_timestamp` berasal dari server & DB.
+2. **Isu 2 — *Fail-Fast Guard* `409 AGENT_RUN_IN_PROGRESS` saat Reset (`Opsi 1`):**
+   - Tambahkan helper ringan `has_active_agent_run() -> bool` (~3 baris) di [`backend/app/agent.py`](backend/app/agent.py) tanpa menyentuh generator SSE `E1-S3`.
+   - Sebelum `POST /api/demo/reset` menghapus data, jika `has_active_agent_run()` bernilai `True`, langsung tolak `409 AGENT_RUN_IN_PROGRESS` sehingga tidak mungkin terjadi *ghost draft write* ke `hitl_queue` yang baru direset.
+3. **Isu 3 — Hybrid Read Model (5 Nama Master) & *Structured Audit Snapshot* (`Opsi 3`):**
+   - `HitlDraftResponse` memuat seluruh 20 kolom `HitlQueue` (`DecimalNumber`, UTC via `ensure_utc()`) + persis **5 field *enrichment* master** (`target_branch_name`, `source_branch_name`, `ingredient_name`, `ingredient_unit`, `proposed_supplier_name`) melalui maksimal **3 kueri ringan `IN (...)`** (0 N+1), terurut deterministik `created_at DESC, draft_id DESC`.
+   - `HitlApproveResponse` menyediakan slot opsional `transfer_ticket_id: uuid.UUID | None = None` dan `purchase_order_id: uuid.UUID | None = None` agar `docs/api/openapi.json` bebas *breaking change* saat `E2-S2` masuk.
+   - `AuditLog.metadata_json` menyimpan *immutable snapshot* forensik lengkap (`draft_id`, `run_id`, `target_branch_id`, `source_branch_id`, `locked_batch_id`, `ingredient_id`, `proposed_transfer_qty`, `proposed_po_qty`, `proposed_supplier_id`, `estimated_transfer_cost_idr`, `estimated_po_cost_idr`, `saved_waste_value_idr`, `waste_risk_warning`) untuk kesiapan `/audit-logs` (`E2-S4`).
+4. **Isu 4 — *Clean Layering* `seed.py` Murni DB + `execute_demo_reset()` + `ResetCounts` 9-Tabel (`Opsi 1`):**
+   - [`backend/app/seed.py`](backend/app/seed.py) tetap 100% murni lapisan DB (0 import FastAPI/`ApiError`/`agent.py`): `seed_baseline(session, *, commit: bool = True)` tetap *backward-compatible*, dan `reset_simulation_data(session)` menghapus 9 tabel sesuai urutan aman `ON DELETE RESTRICT` (`AuditLog → PurchaseOrder → TransferTicket → HitlQueue → SalesLog → Batch → Supplier → Ingredient → Branch`), `session.expunge_all()` (menghindari jebakan `autoflush=False` & *stale identity map*), `flush()`, `seed_baseline(session, commit=False)`, lalu 1 `commit()` atomik (rollback & re-raise `SQLAlchemyError`).
+   - `hitl_service.execute_demo_reset(db)` menjalankan guard `409`, memanggil `seed.reset_simulation_data(db)` (tangkap `SQLAlchemyError` → `503 DATABASE_UNAVAILABLE`), memanggil `clear_agent_runs()` **hanya pasca-commit**, menjaga `_ACTIVE_SESSIONS` ([`backend/app/demo_session.py`](backend/app/demo_session.py)) beserta counter kuota `RULE-03` tetap utuh, dan mengembalikan `DemoResetResponse` dengan `ResetCounts` seluruh 9 tabel (`branches: 3`, `ingredients: 6`, `suppliers: 3`, `batches: 9`, `sales_logs: 5`, `hitl_queue: 0`, `transfer_tickets: 0`, `purchase_orders: 0`, `audit_logs: 0`).
+   - Route `POST /api/demo/reset` di [`backend/app/main.py`](backend/app/main.py) tetap *thin* dengan `dependencies=[Depends(require_demo_session)]` (`401 DEMO_SESSION_REQUIRED`).
 
 ---
 
-## 3. Sisi Gelap & Biaya Laten (*Trade-Off* Dependensi & Kompromi)
-- **Dependensi `google-genai`:** Menambah paket SDK resmi Google beserta dependensi HTTP (`httpx`/validasi internal), dan pada *live mode* 1 simulasi mengonsumsi **maksimal 5 HTTP *round-trip*** ke Gemini API (estimasi 6–12 detik; wajib *stub* di `pytest` dan mengandalkan *cooldown* `Q1` / `REPLAY_MODE` saat *Free Tier RPM* penuh).
-- ***In-Memory `RunRecord` Registry*:** Mengharuskan server FastAPI di Railway/Render berjalan dengan **`--workers 1`** agar `POST /what-if` dan `GET /stream` berbagi memori proses yang sama; state `FAILED` tidak bertahan melewati restart container sebelum peningkatan opsional di `E2-S1`.
-- ***Scenario Overlay* di Memori:** Status simulasi (*delayed*/*unavailable* pemasok) hanya berlaku di dalam *run* tersebut dan tidak mengubah tabel `/inventory`, sehingga setiap keterlambatan/ketidaktersediaan simulasi wajib disebutkan transparan di `tool_output` dan `summary` SSE.
-- **Query Opsional `?ingredient_id` pada `GET /api/suppliers`:** Tanpa query, `unit_price_idr` menampilkan nilai mentah DB (`0.0` untuk pemasok *cross-ingredient*) disertai `price_multiplier`; dengan `?ingredient_id`, `unit_price_idr` berisi harga efektif terhitung—perbedaan ini didokumentasikan jelas di docstring & tes.
+## 3. Sisi Gelap & Biaya Laten (*Trade-Off* & Kompromi)
+- **Zero Dependensi Eksternal Baru:** Tidak ada penambahan paket di `backend/requirements.txt` (0 dampak ukuran build/image).
+- **Sinkronisasi Identity Map pasca-`update()` Core:** Karena `approve_hitl_draft()` memakai SQLAlchemy Core `update(HitlQueue)...` setelah `db.get()`, wajib memanggil `db.refresh(draft)` sebelum merakit `HitlDraftResponse` agar status respons tidak menampilkan `"PENDING_APPROVAL"` yang basi.
+- **Guard `409` Saat SSE `RUNNING`:** Pengguna tidak bisa memaksa reset selama 5–15 detik saat simulasi Gemini sedang berjalan; Frontend (`E1-S4b`) perlu ikut menonaktifkan tombol Reset saat stream SSE aktif dan menampilkan pesan ramah jika `409` diterima.
+- **Batas Scope `E1-S4a` vs `E2-S1`/`E2-S2`:** *Approve* dasar pada tiket ini belum mengubah stok `batches`, belum menerbitkan `TransferTicket` (`IN_TRANSIT`), belum mengirim PO ke *Mock Webhook*, dan belum menjalankan *Pre-Flight State Check* 12 jam—seluruhnya sudah diberi slot respons (`transfer_ticket_id: null`, `purchase_order_id: null`) agar menempel mulus di Epik 2.
 
 ---
 
 ## 4. Peta Berkas Terdampak (*Blast Radius*)
 
-### Berkas Eksisting yang Dimodifikasi (4 Berkas)
-- `backend/requirements.txt` — tambahkan `google-genai>=1.0.0,<2.0.0`.
-- `backend/app/config.py` — tambahkan `gemini_api_key`, `gemini_model` (default `"gemini-2.5-flash"`), dan `gemini_timeout_seconds` (default `20.0`) ke `Settings`.
-- `backend/app/schemas.py` — tambahkan `AgentToolName`, `WhatIfScenarioCode`, `AgentRunMode`, `AgentTraceStatus`, `SupplierTier`, `SupplierResponse`, `WhatIfRequest` (termasuk validasi wajib target pada `CUSTOM`), `AgentRunStartResponse`, dan `AgentTraceEvent`.
-- `backend/app/main.py` — tambahkan `GET /api/suppliers`, `POST /api/agent/what-if`, dan `GET /api/agent/runs/{run_id}/stream` (langsung memakai `Depends(get_session_factory)` dari `database.py` tanpa modifikasi `database.py`).
+### Berkas Eksisting yang Dimodifikasi (5 Berkas)
+- `backend/app/schemas.py` — tambahkan `HitlStatus`, `HitlDraftResponse`, `HitlApproveResponse`, `ResetCounts`, dan `DemoResetResponse`.
+- `backend/app/seed.py` — tambahkan konstanta `RESET_DELETE_ORDER`, parameter opsional `commit: bool = True` pada `seed_baseline()`, dan fungsi `reset_simulation_data(session)`.
+- `backend/app/agent.py` — tambahkan helper aditif `has_active_agent_run() -> bool` (~3 baris, 0 perubahan pada generator SSE).
+- `backend/app/main.py` — daftarkan `hitl.router` dan tambahkan endpoint *thin* `POST /api/demo/reset` dengan `Depends(require_demo_session)`.
+- `docs/api/openapi.json` — diekspor ulang secara deterministik melalui `python scripts/export_openapi.py`.
 
-### Berkas Baru yang Dibuat (4 Berkas)
-- `backend/app/tools.py` — konstanta bisnis, *preset overlay* `SCENARIO_PRESETS`, `RunContext`, helper `round_decimal` & `calculate_effective_unit_price`, dan 5 fungsi deterministik murni (`audit_inventory_and_pos`, `evaluate_internal_transfer`, `compare_supplier_catalog`, `calculate_shelf_life_procurement`, `stage_operational_drafts`).
-- `backend/app/agent.py` — `RunRecord`, *in-memory registry* (`create_agent_run`, `get_agent_run`, `clear_agent_runs`), orkestrator manual multi-turn `google-genai` (loop datar 5 langkah + *deterministic guard*), *deterministic fallback* (`REPLAY_MODE`), sanitasi error `FAILED`, *replay guard* (`INTERRUPTED_HITL`/`FAILED`/`RUNNING`), dan generator SSE `data: {...}\n\n`.
-- `backend/tests/test_tools_deterministic.py` — uji unit menyeluruh 5 tool deterministik (`FEFO`, gagal syarat biaya/safety/expiry, `burn_rate` 0–1 log + presisi `Decimal`, `RULE-05` `EMERGENCY` vs `WASTE_RISK_WARNING` vs `available_suppliers` kosong, staging `hitl_queue` tanpa mutasi tabel lain).
-- `backend/tests/test_agent_sse.py` — uji endpoint (`GET /api/suppliers`, `POST /api/agent/what-if` `401`/`422`/`404`/`503`/`202`, `GET /stream` `404` non-UUID & asing, `409` saat `RUNNING`, `200 text/event-stream`), stub multi-turn `google-genai`, simulasi error jaringan `FAILED` tanpa kebocoran `GEMINI_API_KEY` + *replay buffer* pasca-`FAILED`/`INTERRUPTED_HITL`, serta *contract sanity* terhadap `docs/api/openapi.json`.
+### Berkas Baru yang Dibuat (3 Berkas)
+- `backend/app/services/hitl_service.py` — fungsi linear konkret `list_hitl_queue()`, `get_hitl_draft()`, `approve_hitl_draft()`, helper `_enrich_drafts()`, dan `execute_demo_reset()`.
+- `backend/app/routers/hitl.py` — router *thin* `/api/hitl` (`GET /queue`, `GET /{draft_id}`, `POST /{draft_id}/approve`).
+- `backend/tests/test_hitl_and_reset_api.py` — rangkaian tes otomatis `pytest` (`T2`) untuk seluruh Happy Path, 3 Invariant, dan error paths (`401`, `404`, `409`, `422`, `503`).
 
-### Scope OUT (Dilarang Disentuh pada Issue #8)
-- Seluruh berkas di `frontend/` (dijadwalkan di `E1-S4`).
-- `backend/app/database.py` & `backend/app/models.py` (sudah lengkap, zero migrasi baru).
-- Penimpaan penuh `docs/api/openapi.json` (hanya validasi `--validate`).
-- Eksekusi HITL (`Approve`/`Edit`/`Reject`), *Pre-Flight Check*, `POST /api/agent/runs/{run_id}/retry`, mutasi `transfer_tickets`/`purchase_orders`, dan kuota harian DB `Q1` (dijadwalkan di `E1-S4`, `E2-S1`, `E2-S2`, `E3-S1`).
+### Scope OUT (Dilarang Disentuh pada Issue #11)
+- Seluruh berkas di `frontend/` (dikerjakan di Fase 2 `E1-S4b`).
+- `backend/migrations/`, `backend/app/models.py`, `backend/app/database.py`, `backend/app/demo_session.py`, dan `backend/tests/conftest.py`.
+- Endpoint `post_agent_what_if` di `backend/app/main.py` (tetap utuh untuk 0 regresi `E1-S3`).
+- Fitur Epik 2–3 (*Pre-Flight State Check*, *Edit & Approve* / `MANUAL_OVERRIDE`, *Reject Re-plan*, `TransferTicket`, `PurchaseOrder` + *Idempotency Key*, dan kuota harian DB `Q1`).
 
 ---
 
 ## 5. Rencana Implementasi *Bottom-Up*
 
-> Analogi alur: kita siapkan **timbangan dan rumus dapur** dulu (`schemas` & `tools.py`), baru pasangkan **Chef Koordinator AI & jalur siaran langsung** (`agent.py`), sambungkan ke **loket API** (`main.py`), dan kunci semuanya dengan **pengujian otomatis** (`pytest`).
+> Analogi alur: kita siapkan **formulir kontrak data & prosedur bersih-bersih gudang DB** dulu (`schemas.py`, `seed.py`, `agent.py`), lalu bangun **meja proses linear** (`hitl_service.py`), pasangkan **loket REST API** (`routers/hitl.py`, `main.py`), sinkronkan **buku menu OpenAPI** (`openapi.json`), dan uji seluruh skenario dengan **`pytest`**.
 
-### Langkah 1 — Dependensi, Konfigurasi, & Skema Pydantic (`requirements.txt`, `config.py`, `schemas.py`)
-1. Tambahkan `google-genai>=1.0.0,<2.0.0` di [`backend/requirements.txt`](../../backend/requirements.txt) dan pasang ke `backend/.venv`.
-2. Di [`backend/app/config.py`](../../backend/app/config.py), tambahkan field `gemini_api_key: str = ""`, `gemini_model: str = "gemini-2.5-flash"`, dan `gemini_timeout_seconds: float = 20.0` pada `Settings`.
-3. Di [`backend/app/schemas.py`](../../backend/app/schemas.py), tambahkan:
-   - `SupplierResponse` (8 field wajib OpenAPI + `price_multiplier: float`).
-   - `WhatIfRequest` (`demand_multiplier: float | None = Field(default=None, ge=1.0)` agar preset `1.0×` tidak tertimpa default `2.0` sekaligus tetap menolak angka `< 1` dengan `422`, plus `@model_validator(mode="after")` yang menolak `422` bila `scenario_code == "CUSTOM"` dengan `target_branch_id` atau `target_ingredient_id` kosong/`None`).
-   - `AgentRunStartResponse` dan `AgentTraceEvent`.
+### Langkah 1 — Lapisan Skema & Data (`backend/app/schemas.py`, `backend/app/seed.py`, `backend/app/agent.py`)
+1. **`backend/app/schemas.py`:**
+   - Tambahkan `HitlStatus = Literal["PENDING_APPROVAL", "APPROVED", "MANUAL_OVERRIDE", "REJECTED", "STALE_REPLAN_REQUIRED"]` serta helper `OptionalHitlStatus = Annotated[HitlStatus | None, BeforeValidator(_empty_str_to_none)]` agar query `?status=` kosong/spasi ternormalisasi mulus ke `None` (*tanpa filter*, konsisten dengan `?branch_id=` & `SupplierCreate`) sementara enum OpenAPI tetap utuh dan nilai asing tetap ditolak `422`.
+   - Tambahkan `HitlDraftResponse` (20 kolom `HitlQueue` memakai `DecimalNumber` untuk 6 angka `Decimal` + 5 field enrichment master: `target_branch_name`, `source_branch_name`, `ingredient_name`, `ingredient_unit`, `proposed_supplier_name`).
+   - Tambahkan `HitlApproveResponse` (`draft: HitlDraftResponse`, `audit_log_id: uuid.UUID`, `message: str`, `transfer_ticket_id: uuid.UUID | None = None`, `purchase_order_id: uuid.UUID | None = None`).
+   - Tambahkan `ResetCounts` (9 field `int`: `branches`, `ingredients`, `suppliers`, `batches`, `sales_logs`, `hitl_queue`, `transfer_tickets`, `purchase_orders`, `audit_logs`) dan `DemoResetResponse` (`message: str`, `reset_at: datetime`, `counts: ResetCounts`).
+2. **`backend/app/seed.py`:**
+   - Impor `delete` dari `sqlalchemy` serta 4 model transaksional tambahan (`AuditLog`, `HitlQueue`, `PurchaseOrder`, `TransferTicket`).
+   - Definisikan `RESET_DELETE_ORDER = (AuditLog, PurchaseOrder, TransferTicket, HitlQueue, SalesLog, Batch, Supplier, Ingredient, Branch)`.
+   - Perbarui signature `seed_baseline(session: Session, *, commit: bool = True) -> dict[str, int]`: jika `commit` bernilai `True` jalankan `session.commit()`, jika `False` jalankan `session.flush()`.
+   - Tambahkan `reset_simulation_data(session: Session) -> dict[str, int]`: jalankan ordered `session.execute(delete(model))` untuk seluruh `RESET_DELETE_ORDER`, panggil `session.expunge_all()` (mengosongkan objek pending/expired di `identity_map` agar aman dengan `autoflush=False`), `session.flush()`, `seeded = seed_baseline(session, commit=False)`, lalu `session.commit()` tunggal. Jika terjadi `SQLAlchemyError`, jalankan `session.rollback()` lalu `raise`. Kembalikan dict lengkap 9 hitungan (`**seeded` + 4 tabel transaksional bernilai `0`).
+3. **`backend/app/agent.py`:**
+   - Tambahkan helper 3 baris `has_active_agent_run() -> bool` tepat di bawah `clear_agent_runs()` yang mengembalikan `any(run.status == "RUNNING" for run in _AGENT_RUNS.values())`.
 
-### Langkah 2 — 5 Tool Deterministik Murni & Scenario Overlay (`backend/app/tools.py`)
-1. Definisikan konstanta eksplisit di bagian atas modul:
-   - `TRANSFER_TRAVEL_HOURS = 2`
-   - `PROJECTION_WINDOW_HOURS = 24`
-   - `CRITICAL_SHELF_LIFE_HOURS = 12`
-   - `MIN_TRANSFER_SHELF_LIFE_HOURS = CRITICAL_SHELF_LIFE_HOURS + TRANSFER_TRAVEL_HOURS` (`14`)
-   - `SALES_LOOKBACK_HOURS = 24`
-   - `EXPIRING_SOON_THRESHOLD_HOURS = 36`
-   - `TOOL_SEQUENCE` (urutan tetap 5 nama tool).
-2. Definisikan helper `round_decimal(value: Decimal) -> Decimal` (`quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)`), dataclass datar `ScenarioOverlay` + `SCENARIO_PRESETS` (`DEMAND_SPIKE_DELAY`, `EXPIRY_SURPLUS_RESCUE`, `MOQ_WASTE_TRAP`, `CUSTOM`), `RunContext` (menyimpan seluruh angka `Decimal` antar-tool), serta helper `resolve_what_if_params(request)` dan `calculate_effective_unit_price(supplier, ingredient)`.
-3. Implementasikan 5 fungsi linear yang masing-masing menerima `(session: Session, ctx: RunContext)` (dan `reasoning_summary: str` khusus pada langkah ke-5) serta mengembalikan dict JSON-serializable sebagai `tool_output`:
-   - **`audit_inventory_and_pos`:** Set `ctx.snapshot_timestamp = datetime.now(timezone.utc)`. Muat `Branch` & `Ingredient` target, seluruh `Batch` bahan tersebut lintas cabang berurutan FEFO (`Batch.expires_at.asc()`), serta `SalesLog` dalam 24 jam terakhir. Hitung `base_24h_sales = sum(qty_used)` (fallback `safety_stock_qty` bila 0 log; catat `burn_rate_source`), `base_burn_rate = base_24h_sales / Decimal(SALES_LOOKBACK_HOURS)`, `effective_burn_rate = base_burn_rate * demand_multiplier`, `projected_24h = round_decimal(base_24h_sales * demand_multiplier)` *(menghindari galat desimal berulang `/ 24 * 24`)*, dan `net_deficit_qty = round_decimal(max(Decimal("0"), projected_24h + safety_stock - current_valid_stock))`. Catat juga `target_earliest_hours_to_expiry` untuk penentuan badge `EXPIRING_SOON`.
-   - **`evaluate_internal_transfer`:** Bila `net_deficit_qty == 0`, kembalikan `transfer_feasible = False`. Jika ada defisit, iterasi kandidat batch cabang lain berurutan FEFO (`expires_at ASC`), cek 3 pagar `RULE-04`: (a) `hours_to_expiry > MIN_TRANSFER_SHELF_LIFE_HOURS` (`14`), (b) `donor_surplus = round_decimal(donor_valid_stock - safety_stock - donor_24h_sales) > 0`, (c) `saved_waste_value = round_decimal(transfer_qty * unit_cost) > donor_branch.transfer_cost_base_idr`. Kunci **1 batch FEFO pertama yang lolos** ke `ctx` beserta `locked_batch_hours_to_expiry`.
-   - **`compare_supplier_catalog`:** Muat pemasok yang melayani bahan target (`ingredient_id == target` atau `None`), hitung `effective_unit_price` via helper bersama (`round_decimal`), tandai status `"available"` / `"delayed"` / `"unavailable"` sesuai `ctx.overlay`, dan simpan katalog terurut ke `ctx.supplier_offers`.
-   - **`calculate_shelf_life_procurement`:** Hitung `remaining_deficit = round_decimal(max(Decimal("0"), net_deficit_qty - proposed_transfer_qty))` dan `max_consumable = round_decimal(effective_burn_rate * Decimal(default_shelf_life_hours))`. Saring hanya pemasok dengan `status == "available"` (mengecualikan `"delayed"` & `"unavailable"`).
-     - Jika `remaining_deficit == 0`: set `proposed_supplier_id = None`, `proposed_po_qty = Decimal("0.00")`, `estimated_po_cost_idr = Decimal("0.00")`, `waste_risk_warning = False`.
-     - Jika `remaining_deficit > 0` dan `available_suppliers` kosong: set aman `proposed_supplier_id = None`, `proposed_po_qty = Decimal("0.00")`, `estimated_po_cost_idr = Decimal("0.00")`, `waste_risk_warning = True` (tanpa crash `ValueError`).
-     - Jika `remaining_deficit > 0` dan ada pemasok `"available"`, hitung target aman `capped_target = round_decimal(min(remaining_deficit, max_consumable))`:
-       1. **Cabang 1 (Muat MOQ / Pemasok MOQ `0`):** Cari pemasok `"available"` dengan `moq_qty <= capped_target` (otomatis mencakup pemasok `moq_qty == 0` saat target di bawah MOQ reguler), pilih biaya total `effective_unit_price * capped_target` termurah (tie-break `lead_time_hours ASC`), set `proposed_po_qty = capped_target`, `waste_risk_warning = False`.
-       2. **Cabang 2 (Terpaksa MOQ Berlebih — `RULE-05`):** Jika tidak ada pemasok memenuhi `moq_qty <= capped_target`, pilih pemasok `"available"` dengan `moq_qty` terkecil (tie-break `effective_unit_price ASC`), set `proposed_po_qty = round_decimal(supplier.moq_qty)`, dan aktifkan `waste_risk_warning = True`.
-   - **`stage_operational_drafts`:** Susun list `badges`: selalu `"PENDING_APPROVAL"`, tambah `"EXPIRING_SOON"` bila `locked_batch_hours_to_expiry <= EXPIRING_SOON_THRESHOLD_HOURS` atau `target_earliest_hours_to_expiry <= EXPIRING_SOON_THRESHOLD_HOURS`, tambah `"WASTE_RISK_WARNING"` bila `ctx.waste_risk_warning`, tambah `"REPLAY_MODE"` bila `ctx.replay_mode`. Buat tepat 1 baris `HitlQueue` menggunakan seluruh angka terbulatkan dari `ctx`, `status = "PENDING_APPROVAL"`, `snapshot_timestamp = ctx.snapshot_timestamp`, `run_id = ctx.run_id` (`uuid.UUID`), dan `reasoning_summary`. Commit dan kembalikan `draft_id`. **Tidak pernah menyentuh `batches`, `transfer_tickets`, atau `purchase_orders`.**
+### Langkah 2 — Lapisan Logika Bisnis Linear (`backend/app/services/hitl_service.py`)
+1. Buat modul `backend/app/services/hitl_service.py` dengan 1 helper *batch lookup* dan 4 fungsi publik linear (memakai ulang `ensure_utc` dari `backend.app.services.inventory_service`):
+   - **`_enrich_drafts(db: Session, drafts: list[HitlQueue]) -> list[HitlDraftResponse]`:** Bila `drafts` kosong langsung kembalikan `[]`. Kumpulkan set unik `branch_ids` (gabungan `target_branch_id` & `source_branch_id` non-`None`), `ingredient_ids`, dan `supplier_ids` (`proposed_supplier_id` non-`None`). Jalankan maksimal 3 kueri `IN (...)` ke `Branch`, `Ingredient`, dan `Supplier` (lewati kueri `Supplier` bila set kosong), lalu rakit `HitlDraftResponse` dengan `ensure_utc()` pada `snapshot_timestamp` & `created_at`.
+   - **`list_hitl_queue(db: Session, status_filter: HitlStatus | None = None) -> list[HitlDraftResponse]`:** Kueri `select(HitlQueue)` dengan filter opsional `HitlQueue.status == status_filter`, urutkan `HitlQueue.created_at.desc(), HitlQueue.draft_id.desc()`, lalu perkaya via `_enrich_drafts()`. Tangkap `SQLAlchemyError` → `ApiError(503, "DATABASE_UNAVAILABLE", ...)`.
+   - **`get_hitl_draft(db: Session, draft_id: uuid.UUID) -> HitlDraftResponse`:** Ambil `db.get(HitlQueue, draft_id)`; jika `None` lempar `ApiError(404, "HITL_DRAFT_NOT_FOUND", ...)`; jika ada kembalikan `_enrich_drafts(db, [draft])[0]`. Tangkap `SQLAlchemyError` → `503 DATABASE_UNAVAILABLE`.
+   - **`approve_hitl_draft(db: Session, draft_id: uuid.UUID) -> HitlApproveResponse`:** Bungkus seluruh langkah 1–4 dalam 1 blok `try ... except SQLAlchemyError:` (`db.rollback()` + `ApiError(503, "DATABASE_UNAVAILABLE", ...)`) dengan membiarkan `ApiError` terlempar alami:
+     1. Ambil `draft = db.get(HitlQueue, draft_id)` → jika `None`, lempar `ApiError(404, "HITL_DRAFT_NOT_FOUND", ...)`.
+     2. Jalankan `update(HitlQueue).where(HitlQueue.draft_id == draft_id, HitlQueue.status == "PENDING_APPROVAL").values(status="APPROVED")`.
+     3. Jika `(result.rowcount or 0) != 1`, simpan dulu `current_status = draft.status` **sebelum** memanggil `db.rollback()` (mencegah *expired attribute lazy-select* di SQLAlchemy 2.0), lalu lempar `ApiError(409, "HITL_DRAFT_ALREADY_PROCESSED", ...)` dengan detail `draft_id` & `current_status`.
+     4. Panggil `db.refresh(draft)`, bentuk `enriched = _enrich_drafts(db, [draft])[0]`, susun `summary` bahasa Indonesia yang ringkas + `metadata_json` snapshot forensik 13 kunci bertipe JSON-safe (`str` untuk `draft_id`, `run_id`, `target_branch_id`, `ingredient_id`; `str | None` untuk `source_branch_id`, `locked_batch_id`, `proposed_supplier_id`; `float` untuk 5 nilai `Decimal`: `proposed_transfer_qty`, `proposed_po_qty`, `estimated_transfer_cost_idr`, `estimated_po_cost_idr`, `saved_waste_value_idr`; dan `bool` untuk `waste_risk_warning`), sisipkan 1 baris `AuditLog(event_type="HITL_APPROVED", actor_role="MANAGER", summary=..., snapshot_timestamp=ensure_utc(draft.snapshot_timestamp), idempotency_key=None, manual_override=False, reject_reason=None, metadata_json=...)`, lalu jalankan 1 `db.commit()` atomik & `db.refresh(audit_log)`.
+     5. Kembalikan `HitlApproveResponse(draft=enriched, audit_log_id=audit_log.id, message=..., transfer_ticket_id=None, purchase_order_id=None)`.
+   - **`execute_demo_reset(db: Session) -> DemoResetResponse`:** (dipisah komentar bagian jelas di bawah fungsi HITL)
+     1. Jika `has_active_agent_run()` → lempar `ApiError(409, "AGENT_RUN_IN_PROGRESS", ...)`.
+     2. Panggil `counts_dict = reset_simulation_data(db)` dalam `try/except SQLAlchemyError` → `ApiError(503, "DATABASE_UNAVAILABLE", ...)` (tanpa memanggil `clear_agent_runs()`).
+     3. Panggil `clear_agent_runs()` **hanya setelah commit sukses** (tidak menyentuh `demo_session._ACTIVE_SESSIONS`).
+     4. Kembalikan `DemoResetResponse(message=..., reset_at=datetime.now(timezone.utc), counts=ResetCounts(**counts_dict))`.
 
-### Langkah 3 — Orkestrator Gemini *Tool Calling* & Streaming SSE (`backend/app/agent.py`)
-1. Buat `RunRecord` dataclass (`status: Literal["PENDING", "RUNNING", "FAILED", "INTERRUPTED_HITL"]`, `checkpoint_step: int`, `events: list[AgentTraceEvent]`, `context: RunContext`, `draft_id: uuid.UUID | None`, `error_message: str | None`) dan helper registry (`create_agent_run`, `get_agent_run`, `clear_agent_runs`).
-2. Buat 5 `types.FunctionDeclaration` untuk `google-genai`: tool 1–4 hanya menerima `step_note: str` (opsional) dan tool 5 menerima `reasoning_summary: str`—menjamin secara struktural Gemini tidak dapat mengubah angka `RunContext`.
-3. Implementasikan generator `stream_agent_run(run, session_factory, gemini_client=None)`:
-   - **Replay Guard:** Jika `run.status in ("INTERRUPTED_HITL", "FAILED")` dan `run.events` sudah terisi, langsung `yield` ulang `f"data: {evt.model_dump_json()}\n\n"` dari buffer lalu tutup stream tanpa panggil Gemini/DB lagi.
-   - Tandai `run.status = "RUNNING"` sebelum memulai eksekusi.
-   - **Mode `REPLAY_MODE` (Fallback `GEMINI_API_KEY` kosong):** Jalankan loop datar `for step_idx, tool_name in enumerate(TOOL_SEQUENCE, start=1):` dengan `with session_factory() as db:`, pancarkan `RUNNING` lalu `REPLAYED` (langkah 1–4) dan `INTERRUPTED_HITL` (langkah 5) dengan `replay_mode=True` dan awalan ringkasan jujur `"[Mode Cadangan Deterministik]"`.
-   - **Mode `LIVE_GEMINI` (`1A`):** Jalankan tepat 1 loop datar `for step_idx, expected_tool in enumerate(TOOL_SEQUENCE, start=1):` (terkunci **maksimal 5 *round-trip*** ke Gemini, `automatic_function_calling` dimatikan). Tiap iterasi meminta 1 giliran `generate_content(...)`; jika model memilih `expected_tool` maupun melenceng, server mengeksekusi `expected_tool` secara deterministik dalam `with session_factory() as db:` (ditutup sebelum panggilan Gemini berikutnya), memancarkan `RUNNING` → `COMPLETED` (atau `INTERRUPTED_HITL` di langkah 5), dan mengirimkan `function_response` hasil nyata ke riwayat percakapan untuk langkah selanjutnya.
-   - **Penanganan Error / Timeout:** Tangkap exception pemanggilan Gemini di blok `try/except`, set `run.status = "FAILED"`, `run.checkpoint_step = step_idx - 1`, simpan pesan error manusiawi tersanitasi (tanpa `str(exc)` mentah), catat & `yield` event `FAILED`, lalu akhiri stream rapi.
+### Langkah 3 — Lapisan Router FastAPI & Kontrak OpenAPI (`backend/app/routers/hitl.py`, `backend/app/main.py`, `docs/api/openapi.json`)
+1. **`backend/app/routers/hitl.py`:**
+   - Buat `router = APIRouter(prefix="/api/hitl", tags=["HITL Approval"])`.
+   - `GET /queue` (`operation_id="listHitlQueue"`, `response_model=list[HitlDraftResponse]`, query opsional `status: Annotated[OptionalHitlStatus, Query()] = None`, responses `422`/`503`).
+   - `GET /{draft_id}` (`operation_id="getHitlDraft"`, `response_model=HitlDraftResponse`, path `draft_id: uuid.UUID`, responses `404`/`422`/`503`).
+   - `POST /{draft_id}/approve` (`operation_id="approveHitlDraft"`, `response_model=HitlApproveResponse`, `dependencies=[Depends(require_demo_session)]`, path `draft_id: uuid.UUID`, responses `401`/`404`/`409`/`422`/`503`).
+2. **`backend/app/main.py`:**
+   - Impor `hitl` dari `backend.app.routers`, `require_demo_session` dari `backend.app.dependencies`, `DemoResetResponse` dari `backend.app.schemas`, dan `hitl_service` dari `backend.app.services`.
+   - Daftarkan endpoint *thin* `POST /api/demo/reset` (`tags=["Demo & Quota"]`, `operation_id="resetDemoSimulation"`, `response_model=DemoResetResponse`, `dependencies=[Depends(require_demo_session)]`, responses `401`/`409`/`503`) yang memanggil `hitl_service.execute_demo_reset(db)`.
+   - Tambahkan `app.include_router(hitl.router)` di bagian registrasi router.
+3. **Sinkronisasi OpenAPI:** Jalankan `backend/.venv/Scripts/python.exe scripts/export_openapi.py` untuk memperbarui dan memvalidasi [`docs/api/openapi.json`](docs/api/openapi.json).
 
-### Langkah 4 — Routes FastAPI (`backend/app/main.py`)
-1. `GET /api/suppliers` (`response_model=list[SupplierResponse]`): dukung query opsional `ingredient_id: str | None = None` (`404` bila bahan tidak ada), pakai `calculate_effective_unit_price()`, tangani `SQLAlchemyError` dengan `503 ErrorResponse`.
-2. `POST /api/agent/what-if` (`status_code=202`, `response_model=AgentRunStartResponse`): validasi header `X-Demo-Session` via `get_demo_status()` (`401 UNAUTHORIZED_DEMO`), resolve preset/target, verifikasi eksistensi `Branch` & `Ingredient` di DB dalam `try/except SQLAlchemyError` (`503 ErrorResponse` bila DB gagal, `404` bila cabang/bahan tidak ada), buat `RunRecord`, kembalikan `202` dengan `stream_url = f"/api/agent/runs/{run.run_id}/stream"`.
-3. `GET /api/agent/runs/{run_id}/stream`: terima `run_id: str` dan `session_factory = Depends(get_session_factory)`:
-   - Cek `get_agent_run(run_id)` → jika `None` (baik UUID asing maupun format bukan UUID), kembalikan `404 ErrorResponse(code="AGENT_RUN_NOT_FOUND", ...)`.
-   - Jika `run.status == "RUNNING"` → kembalikan `409 ErrorResponse(code="AGENT_RUN_IN_PROGRESS", ...)` agar tab ganda tidak memicu eksekusi paralel.
-   - Kembalikan `StreamingResponse(stream_agent_run(run, session_factory=session_factory), media_type="text/event-stream", headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})`.
-
-### Langkah 5 — Lapisan Tes Otomatis (`pytest`) & Verifikasi Kualitas
-1. **`backend/tests/test_tools_deterministic.py`:**
-   - Skenario FEFO berhasil (`CBG-B` → `CBG-A` Salmon, verifikasi `locked_batch_id == "BATCH-B-SLM-01"`, `proposed_transfer_qty == Decimal("7.50")`, `saved_waste_value > 25000`).
-   - Skenario gagal masing-masing pagar `RULE-04`: (a) sisa umur simpan `<= 14 jam`, (b) stok donor pasca-transfer `<= safety_stock`, (c) `transfer_cost >= saved_waste_value`.
-   - Skenario `burn_rate` dengan 0 log penjualan (fallback `safety_stock / 24`, bebas `ZeroDivisionError`), 1 log penjualan, dan presisi pembulatan `Decimal` (`8.00` tepat, bukan `7.99`).
-   - Skenario `RULE-05`: `EXPIRY_SURPLUS_RESCUE` memilih `SUP-EMERGENCY` MOQ `0` (`waste_risk_warning == False`) vs `MOQ_WASTE_TRAP` memilih `SUP-BACKUP` MOQ `5` dengan `waste_risk_warning == True` + badge `"WASTE_RISK_WARNING"` vs `available_suppliers` kosong (tanpa crash `ValueError`, `waste_risk_warning == True`) vs `shelf_life_cap`.
-   - Skenario `stage_operational_drafts`: memastikan tepat 1 baris baru di `hitl_queue` berstatus `"PENDING_APPROVAL"`, verifikasi badge `"EXPIRING_SOON"`, dan 0 perubahan pada `batches`, `transfer_tickets`, `purchase_orders`.
-2. **`backend/tests/test_agent_sse.py`:**
-   - `GET /api/suppliers` (polos menampilkan `price_multiplier`; dengan `?ingredient_id=BHM-SALMON` menghitung harga efektif; `?ingredient_id=INVALID` → `404`; DB error → `503` tanpa bocor kredensial).
-   - `POST /api/agent/what-if`: tanpa `X-Demo-Session` → `401`; `demand_multiplier = 0.5` → `422`; `CUSTOM` tanpa `target_branch_id` → `422`; `target_branch_id = "NOPE"` → `404`; DB error → `503`; payload valid → `202` dengan `run_id` UUID & `stream_url`.
-   - `GET /api/agent/runs/{run_id}/stream`: `run_id` bukan UUID & UUID asing → `404`; `run.status == "RUNNING"` → `409`; fallback tanpa `GEMINI_API_KEY` → `200 text/event-stream` berlabel `replay_mode=True` sampai `INTERRUPTED_HITL` + `draft_id`; pembukaan ulang stream pasca-`INTERRUPTED_HITL` maupun pasca-`FAILED` memutar ulang buffer tanpa duplikasi `hitl_queue`.
-   - Stub `google-genai` multi-turn 5 langkah (`LIVE_GEMINI`) berhasil sampai `INTERRUPTED_HITL` dengan `reasoning_summary` dari stub, serta simulasi error jaringan Gemini dengan `GEMINI_API_KEY = "AIzaSy-SUPER-SECRET-TEST-KEY"` menghasilkan event `FAILED` (tersimpan `checkpoint_step`) dan **0 kebocoran secret** di payload SSE maupun response text.
-   - *Contract sanity check* seluruh skema baru (`SupplierResponse`, `AgentRunStartResponse`, `AgentTraceEvent`) terhadap `docs/api/openapi.json`.
+### Langkah 4 — Lapisan Tes Otomatis `pytest` (`backend/tests/test_hitl_and_reset_api.py`)
+Tulis tes komprehensif (`T2`) yang mencakup seluruh *Acceptance Criteria*, 3 *Business Invariants*, dan 4 keputusan arsitektur (dengan teardown pembersihan `clear_agent_runs()` agar 100% terisolasi):
+1. **Baca Antrean & Detail HITL (`GET /api/hitl/queue`, `GET /api/hitl/{draft_id}`):**
+   - Publik tanpa `X-Demo-Session` mengembalikan `200 OK` (mode *read-only preview*, `RULE-02`).
+   - Urutan `created_at DESC, draft_id DESC`, seluruh 5 field nama master terisi akurat (termasuk kasus `source_branch_id=None` / `proposed_supplier_id=None` mengembalikan `None` tanpa error).
+   - Filter `?status=PENDING_APPROVAL` dan `?status=APPROVED` menyaring akurat; `?status=` (string kosong) ternormalisasi ke `None` dan mengembalikan `200 OK` semua draf; `?status=INVALID_STATUS` mengembalikan `422 VALIDATION_ERROR`.
+   - `draft_id` bukan UUID mengembalikan `422 VALIDATION_ERROR`; UUID valid yang tidak ada di DB mengembalikan `404 HITL_DRAFT_NOT_FOUND`.
+2. ***Approve* Dasar Atomik + `AuditLog` (`POST /api/hitl/{draft_id}/approve`):**
+   - Tanpa `X-Demo-Session` atau token palsu → `401 DEMO_SESSION_REQUIRED`, status draf tetap `PENDING_APPROVAL`, `0` baris `AuditLog`.
+   - Dengan sesi demo aktif → `200 OK`, `draft.status == "APPROVED"`, `transfer_ticket_id is None`, `purchase_order_id is None`, dan tepat **1 baris `AuditLog`** tersimpan dengan `event_type == "HITL_APPROVED"`, `actor_role == "MANAGER"`, `manual_override is False`, `snapshot_timestamp` cocok dengan draf, serta `metadata_json` memuat 13 kunci forensik lengkap.
+   - Pemanggilan ulang pada draf `APPROVED` (dan juga pada draf berstatus `REJECTED` / `MANUAL_OVERRIDE`) → `409 HITL_DRAFT_ALREADY_PROCESSED`, jumlah baris `AuditLog` tetap `1` (0 duplikasi).
+   - `draft_id` tidak ada → `404 HITL_DRAFT_NOT_FOUND`; bukan UUID → `422 VALIDATION_ERROR`.
+3. **Reset Data Simulasi Penuh (`POST /api/demo/reset`):**
+   - Tanpa `X-Demo-Session` → `401 DEMO_SESSION_REQUIRED` dengan 0 perubahan DB.
+   - Setelah menambah data kustom (cabang/bahan/pemasok baru, memodifikasi nama `CBG-A`, mencatat `SalesLog`, membuat draf `HitlQueue` + `Approve` → `AuditLog`, menyisipkan `TransferTicket` & `PurchaseOrder`, serta mendaftarkan `RunRecord` `INTERRUPTED_HITL` di `_AGENT_RUNS`):
+     - `POST /api/demo/reset` mengembalikan `200 OK` dengan `counts` tepat `{branches: 3, ingredients: 6, suppliers: 3, batches: 9, sales_logs: 5, hitl_queue: 0, transfer_tickets: 0, purchase_orders: 0, audit_logs: 0}`.
+     - Nama `CBG-A` kembali menjadi `"Dapur Pusat Kemang"`, seluruh entitas kustom hilang, `get_agent_run(...)` mengembalikan `None` (`clear_agent_runs()` berjalan), dan `GET /api/demo/status` dengan token pemanggil tetap `session_active == True` (termasuk memverifikasi counter kuota di `_ACTIVE_SESSIONS` tidak ter-reset ke `0`).
+   - Saat ada `RunRecord` berstatus `"RUNNING"` di `_AGENT_RUNS` → `POST /api/demo/reset` ditolak `409 AGENT_RUN_IN_PROGRESS` tanpa menghapus data DB maupun `_AGENT_RUNS`.
+4. **Sanitasi Error Database (`503 DATABASE_UNAVAILABLE`):**
+   - Menggunakan stub lokal `FailingRollbackSessionStub` yang melempar `OperationalError` berisi kredensial palsu (`secret_password_123@ep-demo.neon.tech`):
+     - Seluruh 4 endpoint (`GET /api/hitl/queue`, `GET /api/hitl/{draft_id}`, `POST /api/hitl/{draft_id}/approve`, dan `POST /api/demo/reset`) mengembalikan `503 DATABASE_UNAVAILABLE`.
+     - Respons JSON tidak mengandung `"secret_password_123"` maupun `"neon.tech"`.
+     - Pada `POST /api/hitl/{draft_id}/approve` dan `POST /api/demo/reset` yang gagal DB, `stub.rolled_back is True` **dan** khusus reset, `RunRecord` yang ada di `_AGENT_RUNS` **tidak terhapus** (`clear_agent_runs()` tidak terpanggil).
+5. **Uji `seed_baseline(commit=False)` & `reset_simulation_data()` Langsung:**
+   - Memastikan kompatibilitas penuh pemanggilan `seed_baseline(session)` lama (default `commit=True`) dan `seed_baseline(session, commit=False)`.
 
 ---
 
 ## 6. Checklist Verifikasi Akhir (DoD)
-- [ ] `google-genai` terpasang di `backend/.venv` dan tercatat di `backend/requirements.txt`.
-- [ ] `ruff check backend/` lulus 0 error & 0 warning.
-- [ ] `pytest backend/tests/` lulus 100% (regresi `test_health.py`, `test_demo_and_branches.py`, `test_seed_idempotency.py`, plus `test_tools_deterministic.py` & `test_agent_sse.py`).
-- [ ] `python scripts/export_openapi.py --validate` valid tanpa menimpa baseline Epik 2–3.
-- [ ] Zero perubahan pada `frontend/`, `backend/app/database.py`, dan `backend/app/models.py`; zero secret hardcoded di `git diff`; serta 0 mutasi pada `batches`/`transfer_tickets`/`purchase_orders`.
+- [ ] **Tier 1 (Linter):** `ruff check backend` lulus `0` error & `0` warning.
+- [ ] **Tier 2 (Automated Tests):** Seluruh tes `pytest backend/tests/` lulus 100% (0 regresi pada tes eksisting + seluruh tes baru di `test_hitl_and_reset_api.py` hijau).
+- [ ] **Tier 3 (Compile & OpenAPI Sanity):** `python -m compileall backend/app` Exit Code `0` dan `python scripts/export_openapi.py --validate` lulus dengan 4 operasi baru tercatat di `docs/api/openapi.json`.
+- [ ] **Tier 4 (Visual Gate):** *BYPASS (Pure Backend — Zero UI Footprint)*.
+- [ ] **Hygiene & Scope Guard:** 0 perubahan pada `frontend/`, `backend/migrations/`, `backend/app/models.py`, dan `backend/tests/conftest.py`; 0 kredensial/secret di `git diff`.

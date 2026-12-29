@@ -3,8 +3,8 @@
 Run manually via:
     python -m backend.app.seed
 
-Reusable programmatically by future POST /api/demo/reset via:
-    seed_baseline(session)
+Reusable programmatically by POST /api/demo/reset via:
+    reset_simulation_data(session)
 """
 
 from __future__ import annotations
@@ -13,12 +13,37 @@ import uuid
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 
+from sqlalchemy import delete
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from backend.app.database import get_session_factory
-from backend.app.models import Batch, Branch, Ingredient, SalesLog, Supplier
+from backend.app.models import (
+    AuditLog,
+    Batch,
+    Branch,
+    HitlQueue,
+    Ingredient,
+    PurchaseOrder,
+    SalesLog,
+    Supplier,
+    TransferTicket,
+)
 
 SEED_NAMESPACE = uuid.UUID("a3f0c8d2-5a7b-4f10-8f2a-9a1b2c3d4e5f")
+
+# Urutan hapus anak -> induk agar 100% aman terhadap seluruh Foreign Key ON DELETE RESTRICT
+RESET_DELETE_ORDER = (
+    AuditLog,
+    PurchaseOrder,
+    TransferTicket,
+    HitlQueue,
+    SalesLog,
+    Batch,
+    Supplier,
+    Ingredient,
+    Branch,
+)
 
 BRANCH_SEED: tuple[dict[str, object], ...] = (
     {
@@ -261,7 +286,7 @@ SALES_LOG_SEED_SPEC: tuple[dict[str, object], ...] = (
 )
 
 
-def seed_baseline(session: Session) -> dict[str, int]:
+def seed_baseline(session: Session, *, commit: bool = True) -> dict[str, int]:
     """Insert missing synthetic baseline records without duplicating existing rows."""
     now = datetime.now(timezone.utc)  # noqa: UP017 — Python 3.10 compatibility
     inserted = {
@@ -320,8 +345,39 @@ def seed_baseline(session: Session) -> dict[str, int]:
             )
             inserted["sales_logs"] += 1
 
-    session.commit()
+    if commit:
+        session.commit()
+    else:
+        session.flush()
     return inserted
+
+
+def reset_simulation_data(session: Session) -> dict[str, int]:
+    """Wipe all 9 tables in FK-safe order and restore synthetic baseline atomically."""
+    try:
+        for model in RESET_DELETE_ORDER:
+            session.execute(delete(model))
+
+        # Kosongkan objek pending/expired di identity_map (aman terhadap autoflush=False)
+        session.expunge_all()
+
+        seeded = seed_baseline(session, commit=False)
+        session.commit()
+    except SQLAlchemyError:
+        session.rollback()
+        raise
+
+    return {
+        "branches": seeded["branches"],
+        "ingredients": seeded["ingredients"],
+        "suppliers": seeded["suppliers"],
+        "batches": seeded["batches"],
+        "sales_logs": seeded["sales_logs"],
+        "hitl_queue": 0,
+        "transfer_tickets": 0,
+        "purchase_orders": 0,
+        "audit_logs": 0,
+    }
 
 
 def main() -> None:

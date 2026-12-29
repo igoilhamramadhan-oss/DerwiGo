@@ -9,6 +9,7 @@ from typing import Annotated, Any, Literal
 
 from pydantic import (
     BaseModel,
+    BeforeValidator,
     ConfigDict,
     Field,
     PlainSerializer,
@@ -46,6 +47,23 @@ AgentTraceStatus = Literal[
     "INTERRUPTED_HITL",
     "REPLAYED",
 ]
+HitlStatus = Literal[
+    "PENDING_APPROVAL",
+    "APPROVED",
+    "MANUAL_OVERRIDE",
+    "REJECTED",
+    "STALE_REPLAN_REQUIRED",
+]
+
+
+def _empty_str_to_none(value: Any) -> Any:
+    """Normalize empty/whitespace query strings (e.g. ?status=) to None."""
+    if isinstance(value, str) and not value.strip():
+        return None
+    return value
+
+
+OptionalHitlStatus = Annotated[HitlStatus | None, BeforeValidator(_empty_str_to_none)]
 
 
 class HealthResponse(BaseModel):
@@ -299,3 +317,62 @@ class AgentTraceEvent(BaseModel):
     draft_id: uuid.UUID | None = None
     replay_mode: bool = False
     timestamp: datetime
+
+
+# ---------------------------------------------------------------------------
+# HITL Queue, Basic Approve, & Full Demo Reset (E1-S4a — FR-03, FR-07, RULE-06, RULE-12)
+# ---------------------------------------------------------------------------
+
+
+class HitlDraftResponse(BaseModel):
+    draft_id: uuid.UUID
+    run_id: uuid.UUID
+    status: HitlStatus
+    snapshot_timestamp: datetime
+    target_branch_id: str
+    target_branch_name: str
+    source_branch_id: str | None = None
+    source_branch_name: str | None = None
+    locked_batch_id: str | None = None
+    ingredient_id: str
+    ingredient_name: str
+    ingredient_unit: str
+    net_deficit_qty: DecimalNumber
+    proposed_transfer_qty: DecimalNumber
+    estimated_transfer_cost_idr: DecimalNumber
+    saved_waste_value_idr: DecimalNumber
+    proposed_supplier_id: str | None = None
+    proposed_supplier_name: str | None = None
+    proposed_po_qty: DecimalNumber
+    estimated_po_cost_idr: DecimalNumber
+    waste_risk_warning: bool
+    reject_count: int
+    badges: list[str]
+    reasoning_summary: str
+    created_at: datetime
+
+
+class HitlApproveResponse(BaseModel):
+    draft: HitlDraftResponse
+    audit_log_id: uuid.UUID
+    message: str
+    transfer_ticket_id: uuid.UUID | None = None
+    purchase_order_id: uuid.UUID | None = None
+
+
+class ResetCounts(BaseModel):
+    branches: int
+    ingredients: int
+    suppliers: int
+    batches: int
+    sales_logs: int
+    hitl_queue: int
+    transfer_tickets: int
+    purchase_orders: int
+    audit_logs: int
+
+
+class DemoResetResponse(BaseModel):
+    message: str
+    reset_at: datetime
+    counts: ResetCounts

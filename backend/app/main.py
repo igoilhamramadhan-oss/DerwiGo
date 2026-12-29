@@ -4,30 +4,32 @@ from __future__ import annotations
 
 from typing import Annotated
 
-from fastapi import Depends, FastAPI, Header, Query
+from fastapi import Depends, FastAPI, Header, Request
+from fastapi.encoders import jsonable_encoder
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, StreamingResponse
-from sqlalchemy import select, text
-from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy import text
+from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.orm import Session, sessionmaker
 
 from backend.app.agent import create_agent_run, get_agent_run, stream_agent_run
 from backend.app.config import get_settings
 from backend.app.database import get_db, get_session_factory
 from backend.app.demo_session import activate_demo_session, get_demo_status
-from backend.app.models import Branch, Ingredient, Supplier
+from backend.app.dependencies import ApiError
+from backend.app.models import Branch, Ingredient
+from backend.app.routers import inventory, master_data, mock_suppliers
 from backend.app.schemas import (
     AgentRunMode,
     AgentRunStartResponse,
-    BranchSummary,
     DemoActivateResponse,
     DemoStatusResponse,
     ErrorResponse,
     HealthResponse,
-    SupplierResponse,
     WhatIfRequest,
 )
-from backend.app.tools import calculate_effective_unit_price, resolve_what_if_params
+from backend.app.tools import resolve_what_if_params
 
 settings = get_settings()
 
@@ -46,9 +48,48 @@ app.add_middleware(
 )
 
 
+@app.exception_handler(ApiError)
+def handle_api_error(_request: Request, exc: ApiError) -> JSONResponse:
+    """Render domain errors consistently as ErrorResponse without leaking internals."""
+    return JSONResponse(
+        status_code=exc.status_code,
+        content=ErrorResponse(
+            code=exc.code,
+            message=exc.message,
+            detail=exc.detail,
+        ).model_dump(),
+    )
+
+
+@app.exception_handler(RequestValidationError)
+def handle_validation_error(_request: Request, exc: RequestValidationError) -> JSONResponse:
+    """Render Pydantic/FastAPI 422 errors in the same ErrorResponse contract."""
+    return JSONResponse(
+        status_code=422,
+        content=ErrorResponse(
+            code="VALIDATION_ERROR",
+            message="Data input tidak valid. Periksa kembali field yang dikirim.",
+            detail={"errors": jsonable_encoder(exc.errors())},
+        ).model_dump(),
+    )
+
+
+@app.exception_handler(IntegrityError)
+def handle_integrity_error(_request: Request, _exc: IntegrityError) -> JSONResponse:
+    """Fallback sanitizer so unexpected DB constraint errors never leak raw SQL as 500."""
+    return JSONResponse(
+        status_code=409,
+        content=ErrorResponse(
+            code="INTEGRITY_CONFLICT",
+            message="Operasi ditolak karena konflik batasan integritas data di database.",
+        ).model_dump(),
+    )
+
+
 @app.get(
     "/api/health",
     tags=["System"],
+    operation_id="getHealth",
     response_model=HealthResponse,
     responses={503: {"model": HealthResponse}},
     summary="Cek kesehatan backend FastAPI & PostgreSQL",
@@ -70,112 +111,10 @@ def get_health(
     return HealthResponse(status="ok", database="connected")
 
 
-@app.get(
-    "/api/branches",
-    tags=["Master Data"],
-    response_model=list[BranchSummary],
-    responses={503: {"model": ErrorResponse}},
-    summary="Daftar seluruh cabang terurut kode beserta ringkasan awal kesehatan stok",
-)
-def list_branches(
-    db: Annotated[Session, Depends(get_db)],
-) -> list[BranchSummary] | JSONResponse:
-    """Return ordered synthetic branches for Role Switcher and overview pages."""
-    try:
-        branches = list(
-            db.execute(select(Branch).order_by(Branch.code.asc())).scalars().all()
-        )
-    except SQLAlchemyError:
-        return JSONResponse(
-            status_code=503,
-            content=ErrorResponse(
-                code="DATABASE_UNAVAILABLE",
-                message="Daftar cabang sementara tidak dapat dimuat dari database.",
-            ).model_dump(),
-        )
-
-    return [
-        BranchSummary(
-            id=branch.id,
-            code=branch.code,
-            name=branch.name,
-            location=branch.location,
-            transfer_cost_base_idr=float(branch.transfer_cost_base_idr),
-            health_status="SAFE",
-            expiring_batch_count=0,
-            critical_ingredient_count=0,
-        )
-        for branch in branches
-    ]
-
-
-@app.get(
-    "/api/suppliers",
-    tags=["Master Data"],
-    response_model=list[SupplierResponse],
-    responses={404: {"model": ErrorResponse}, 503: {"model": ErrorResponse}},
-    summary="Daftar pemasok simulasi (Mock API) beserta harga, pengali tarif, MOQ, dan lead time",
-)
-def list_suppliers(
-    db: Annotated[Session, Depends(get_db)],
-    ingredient_id: Annotated[str | None, Query()] = None,
-) -> list[SupplierResponse] | JSONResponse:
-    """Return mock suppliers; computes effective unit_price_idr when ingredient_id is given."""
-    try:
-        ingredient: Ingredient | None = None
-        if ingredient_id:
-            ingredient = db.get(Ingredient, ingredient_id)
-            if ingredient is None:
-                return JSONResponse(
-                    status_code=404,
-                    content=ErrorResponse(
-                        code="INGREDIENT_NOT_FOUND",
-                        message=f"Bahan baku '{ingredient_id}' tidak ditemukan.",
-                    ).model_dump(),
-                )
-
-        query = select(Supplier).order_by(Supplier.id.asc())
-        if ingredient_id:
-            query = query.where(
-                (Supplier.ingredient_id == ingredient_id)
-                | (Supplier.ingredient_id.is_(None))
-            )
-        suppliers = list(db.execute(query).scalars().all())
-    except SQLAlchemyError:
-        return JSONResponse(
-            status_code=503,
-            content=ErrorResponse(
-                code="DATABASE_UNAVAILABLE",
-                message="Katalog pemasok sementara tidak dapat dimuat dari database.",
-            ).model_dump(),
-        )
-
-    results: list[SupplierResponse] = []
-    for supplier in suppliers:
-        unit_price = (
-            calculate_effective_unit_price(supplier, ingredient)
-            if ingredient is not None
-            else supplier.unit_price_idr
-        )
-        results.append(
-            SupplierResponse(
-                id=supplier.id,
-                name=supplier.name,
-                tier=supplier.tier,  # type: ignore[arg-type]
-                ingredient_id=supplier.ingredient_id,
-                unit_price_idr=float(unit_price),
-                price_multiplier=float(supplier.price_multiplier),
-                moq_qty=float(supplier.moq_qty),
-                lead_time_hours=int(supplier.lead_time_hours),
-                is_mock_api=bool(supplier.is_mock_api),
-            )
-        )
-    return results
-
-
 @app.post(
     "/api/demo/activate",
     tags=["Demo & Quota"],
+    operation_id="activateDemoSession",
     response_model=DemoActivateResponse,
     summary="Aktifkan Sesi Demo 1-Klik tanpa layar login pemblokir (FR-01, RULE-02)",
 )
@@ -187,6 +126,7 @@ def post_demo_activate() -> DemoActivateResponse:
 @app.get(
     "/api/demo/status",
     tags=["Demo & Quota"],
+    operation_id="getDemoStatus",
     response_model=DemoStatusResponse,
     summary="Ambil status sesi demo & kuota awal Q1 berdasarkan header X-Demo-Session",
 )
@@ -200,6 +140,7 @@ def get_demo_session_status(
 @app.post(
     "/api/agent/what-if",
     tags=["AI Agent & SSE"],
+    operation_id="triggerWhatIfSimulation",
     status_code=202,
     response_model=AgentRunStartResponse,
     responses={
@@ -277,6 +218,7 @@ def post_agent_what_if(
 @app.get(
     "/api/agent/runs/{run_id}/stream",
     tags=["AI Agent & SSE"],
+    operation_id="streamAgentThoughtTrace",
     response_model=None,
     responses={404: {"model": ErrorResponse}, 409: {"model": ErrorResponse}},
     summary="Aliran real-time Server-Sent Events (SSE) untuk Agent Thought Trace (5 Tool Calling)",
@@ -312,3 +254,8 @@ def get_agent_run_stream(
             "X-Accel-Buffering": "no",
         },
     )
+
+
+app.include_router(master_data.router)
+app.include_router(inventory.router)
+app.include_router(mock_suppliers.router)

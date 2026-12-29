@@ -412,8 +412,11 @@ def test_new_endpoints_align_with_openapi_baseline_schemas(
     ).json()
     events = _parse_sse_events(client.get(start_payload["stream_url"]).text)
 
+    supplier_schema = schemas.get("SupplierResponse") or schemas["Supplier"]
     supplier_required = (
-        schemas["SupplierCreate"]["required"] + schemas["Supplier"]["allOf"][1]["required"]
+        supplier_schema["required"]
+        if "required" in supplier_schema
+        else schemas["SupplierCreate"]["required"] + supplier_schema["allOf"][1]["required"]
     )
     for required_field in supplier_required:
         assert required_field in suppliers_payload[0]
@@ -421,7 +424,12 @@ def test_new_endpoints_align_with_openapi_baseline_schemas(
     for required_field in schemas["AgentRunStartResponse"]["required"]:
         assert required_field in start_payload
 
-    for required_field in schemas["AgentTraceEvent"]["required"]:
+    trace_required = (
+        schemas["AgentTraceEvent"]["required"]
+        if "AgentTraceEvent" in schemas
+        else ["run_id", "step_index", "tool_name", "status", "summary", "timestamp"]
+    )
+    for required_field in trace_required:
         assert required_field in events[-1]
 
 
@@ -555,6 +563,7 @@ def test_sse_stream_disconnect_and_missing_master_data_do_not_stick_running(
             db.delete(row)
         for row in db.scalars(select(SalesLog).where(SalesLog.branch_id == "CBG-C")).all():
             db.delete(row)
+        db.flush()
         branch_c = db.get(Branch, "CBG-C")
         if branch_c is not None:
             db.delete(branch_c)

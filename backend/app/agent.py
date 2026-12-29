@@ -135,6 +135,11 @@ def clear_agent_runs() -> None:
     _AGENT_RUNS.clear()
 
 
+def has_active_agent_run() -> bool:
+    """Return True if any in-memory agent SSE run is currently executing."""
+    return any(run.status == "RUNNING" for run in _AGENT_RUNS.values())
+
+
 def build_gemini_client(api_key: str) -> Any:
     """Instantiate the official google-genai client with bounded HTTP timeout."""
     from google import genai

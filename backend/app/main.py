@@ -17,18 +17,20 @@ from backend.app.agent import create_agent_run, get_agent_run, stream_agent_run
 from backend.app.config import get_settings
 from backend.app.database import get_db, get_session_factory
 from backend.app.demo_session import activate_demo_session, get_demo_status
-from backend.app.dependencies import ApiError
+from backend.app.dependencies import ApiError, require_demo_session
 from backend.app.models import Branch, Ingredient
-from backend.app.routers import inventory, master_data, mock_suppliers
+from backend.app.routers import hitl, inventory, master_data, mock_suppliers
 from backend.app.schemas import (
     AgentRunMode,
     AgentRunStartResponse,
     DemoActivateResponse,
+    DemoResetResponse,
     DemoStatusResponse,
     ErrorResponse,
     HealthResponse,
     WhatIfRequest,
 )
+from backend.app.services import hitl_service
 from backend.app.tools import resolve_what_if_params
 
 settings = get_settings()
@@ -135,6 +137,26 @@ def get_demo_session_status(
 ) -> DemoStatusResponse:
     """Check whether the provided X-Demo-Session token is active."""
     return get_demo_status(x_demo_session)
+
+
+@app.post(
+    "/api/demo/reset",
+    tags=["Demo & Quota"],
+    operation_id="resetDemoSimulation",
+    response_model=DemoResetResponse,
+    dependencies=[Depends(require_demo_session)],
+    responses={
+        401: {"model": ErrorResponse},
+        409: {"model": ErrorResponse},
+        503: {"model": ErrorResponse},
+    },
+    summary="Reset seluruh 9 tabel simulasi ke kondisi awal bersih + bersihkan agent runs (FR-03, RULE-12)",
+)
+def post_demo_reset(
+    db: Annotated[Session, Depends(get_db)],
+) -> DemoResetResponse:
+    """Restore synthetic baseline atomically while keeping active demo session & quota intact."""
+    return hitl_service.execute_demo_reset(db=db)
 
 
 @app.post(
@@ -259,3 +281,4 @@ def get_agent_run_stream(
 app.include_router(master_data.router)
 app.include_router(inventory.router)
 app.include_router(mock_suppliers.router)
+app.include_router(hitl.router)

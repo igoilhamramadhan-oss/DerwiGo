@@ -38,6 +38,78 @@
         }
       }
     },
+    "/api/demo/activate": {
+      "post": {
+        "tags": [
+          "Demo & Quota"
+        ],
+        "summary": "Aktifkan Sesi Demo 1-Klik tanpa layar login pemblokir (FR-01, RULE-02)",
+        "description": "Issue a new 1-click demo session token and baseline Q1 status.",
+        "operationId": "activateDemoSession",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DemoActivateResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/demo/status": {
+      "get": {
+        "tags": [
+          "Demo & Quota"
+        ],
+        "summary": "Ambil status sesi demo & kuota awal Q1 berdasarkan header X-Demo-Session",
+        "description": "Check whether the provided X-Demo-Session token is active.",
+        "operationId": "getDemoStatus",
+        "parameters": [
+          {
+            "name": "X-Demo-Session",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Demo-Session"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DemoStatusResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/branches": {
       "get": {
         "tags": [
@@ -59,6 +131,16 @@
                 }
               }
             }
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Service Unavailable"
           }
         }
       },
@@ -1302,8 +1384,15 @@
             "title": "Critical Ingredient Count"
           },
           "created_at": {
-            "type": "string",
-            "format": "date-time",
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
             "title": "Created At"
           }
         },
@@ -1316,10 +1405,79 @@
           "transfer_cost_base_idr",
           "health_status",
           "expiring_batch_count",
-          "critical_ingredient_count",
-          "created_at"
+          "critical_ingredient_count"
         ],
         "title": "BranchSummary"
+      },
+      "DemoActivateResponse": {
+        "properties": {
+          "session_token": {
+            "type": "string",
+            "title": "Session Token"
+          },
+          "role_default": {
+            "type": "string",
+            "title": "Role Default"
+          },
+          "demo_credentials_note": {
+            "type": "string",
+            "title": "Demo Credentials Note"
+          },
+          "status": {
+            "$ref": "#/components/schemas/DemoStatusResponse"
+          }
+        },
+        "type": "object",
+        "required": [
+          "session_token",
+          "role_default",
+          "demo_credentials_note",
+          "status"
+        ],
+        "title": "DemoActivateResponse"
+      },
+      "DemoStatusResponse": {
+        "properties": {
+          "session_active": {
+            "type": "boolean",
+            "title": "Session Active"
+          },
+          "session_runs_used": {
+            "type": "integer",
+            "title": "Session Runs Used"
+          },
+          "session_runs_limit": {
+            "type": "integer",
+            "title": "Session Runs Limit"
+          },
+          "daily_runs_used": {
+            "type": "integer",
+            "title": "Daily Runs Used"
+          },
+          "daily_runs_limit": {
+            "type": "integer",
+            "title": "Daily Runs Limit"
+          },
+          "cooldown_remaining_seconds": {
+            "type": "integer",
+            "title": "Cooldown Remaining Seconds"
+          },
+          "replay_mode": {
+            "type": "boolean",
+            "title": "Replay Mode"
+          }
+        },
+        "type": "object",
+        "required": [
+          "session_active",
+          "session_runs_used",
+          "session_runs_limit",
+          "daily_runs_used",
+          "daily_runs_limit",
+          "cooldown_remaining_seconds",
+          "replay_mode"
+        ],
+        "title": "DemoStatusResponse"
       },
       "ErrorResponse": {
         "properties": {

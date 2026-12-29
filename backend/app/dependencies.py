@@ -1,13 +1,10 @@
 """Shared FastAPI dependencies & domain error primitives for DerwiGo.
 
 Modul ini menyatukan:
-1. `ApiError`: exception ringan untuk memetakan error bisnis (401/404/409) ke format
+1. `ApiError`: exception ringan untuk memetakan error bisnis (401/404/409/503) ke format
    JSON standar `ErrorResponse {code, message, detail}` di `backend/app/main.py`.
 2. `require_demo_session`: guard terpusat untuk seluruh endpoint mutasi (`POST`/`PUT`/`DELETE`)
-   sesuai RULE-02 (read-only preview publik vs sesi demo aktif).
-
-Catatan cutover E1-S2: saat store sesi `/api/demo/activate` siap, cukup perbarui isi
-fungsi `require_demo_session` di 1 file ini tanpa mengubah router mana pun.
+   sesuai RULE-02, terhubung langsung ke store sesi resmi `backend/app/demo_session.py` (E1-S2).
 """
 
 from __future__ import annotations
@@ -15,6 +12,8 @@ from __future__ import annotations
 from typing import Annotated, Any
 
 from fastapi import Header
+
+from backend.app.demo_session import get_demo_status
 
 
 class ApiError(Exception):
@@ -37,14 +36,15 @@ class ApiError(Exception):
 def require_demo_session(
     x_demo_session: Annotated[str | None, Header(alias="X-Demo-Session")] = None,
 ) -> str:
-    """Validate that an active demo session header is present on mutating requests."""
-    if x_demo_session is None or not x_demo_session.strip():
+    """Validate that an active demo session token (issued via /api/demo/activate) is present."""
+    token = x_demo_session.strip() if x_demo_session else ""
+    if not token or not get_demo_status(token).session_active:
         raise ApiError(
             status_code=401,
             code="DEMO_SESSION_REQUIRED",
             message=(
-                "Sesi Demo 1-Klik belum aktif. Kirim header X-Demo-Session "
-                "untuk melakukan perubahan data."
+                "Sesi Demo 1-Klik belum aktif atau token tidak valid. "
+                "Aktifkan sesi demo terlebih dahulu melalui /api/demo/activate."
             ),
         )
-    return x_demo_session.strip()
+    return token

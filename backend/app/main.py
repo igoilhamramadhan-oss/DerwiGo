@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Annotated
 
-from fastapi import Depends, FastAPI, Request
+from fastapi import Depends, FastAPI, Header, Request
 from fastapi.encoders import jsonable_encoder
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
@@ -15,9 +15,15 @@ from sqlalchemy.orm import Session
 
 from backend.app.config import get_settings
 from backend.app.database import get_db
+from backend.app.demo_session import activate_demo_session, get_demo_status
 from backend.app.dependencies import ApiError
 from backend.app.routers import inventory, master_data, mock_suppliers
-from backend.app.schemas import ErrorResponse, HealthResponse
+from backend.app.schemas import (
+    DemoActivateResponse,
+    DemoStatusResponse,
+    ErrorResponse,
+    HealthResponse,
+)
 
 settings = get_settings()
 
@@ -97,6 +103,32 @@ def get_health(
             ).model_dump(),
         )
     return HealthResponse(status="ok", database="connected")
+
+
+@app.post(
+    "/api/demo/activate",
+    tags=["Demo & Quota"],
+    operation_id="activateDemoSession",
+    response_model=DemoActivateResponse,
+    summary="Aktifkan Sesi Demo 1-Klik tanpa layar login pemblokir (FR-01, RULE-02)",
+)
+def post_demo_activate() -> DemoActivateResponse:
+    """Issue a new 1-click demo session token and baseline Q1 status."""
+    return activate_demo_session()
+
+
+@app.get(
+    "/api/demo/status",
+    tags=["Demo & Quota"],
+    operation_id="getDemoStatus",
+    response_model=DemoStatusResponse,
+    summary="Ambil status sesi demo & kuota awal Q1 berdasarkan header X-Demo-Session",
+)
+def get_demo_session_status(
+    x_demo_session: Annotated[str | None, Header(alias="X-Demo-Session")] = None,
+) -> DemoStatusResponse:
+    """Check whether the provided X-Demo-Session token is active."""
+    return get_demo_status(x_demo_session)
 
 
 app.include_router(master_data.router)

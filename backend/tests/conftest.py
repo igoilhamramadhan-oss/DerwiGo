@@ -140,8 +140,11 @@ def db_session(test_database_url: str) -> Generator[Any, None, None]:
 
 @pytest.fixture()
 def demo_headers() -> dict[str, str]:
-    """Header sesi Demo 1-Klik aktif untuk seluruh endpoint mutasi (RULE-02)."""
-    return {"X-Demo-Session": "demo-session-pytest-token"}
+    """Header sesi Demo 1-Klik aktif resmi dari store demo_session.py (E1-S2, RULE-02)."""
+    from backend.app.demo_session import activate_demo_session
+
+    activated = activate_demo_session()
+    return {"X-Demo-Session": activated.session_token}
 
 
 @pytest.fixture()

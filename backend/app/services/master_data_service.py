@@ -7,7 +7,7 @@ from datetime import datetime, timezone
 from decimal import Decimal
 
 from sqlalchemy import Select, func, or_, select
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from backend.app.dependencies import ApiError
@@ -76,7 +76,7 @@ def _build_branch_summaries(db: Session, branches: list[Branch]) -> list[BranchS
         return []
 
     branch_ids = [branch.id for branch in branches]
-    rows = db.execute(
+    batch_result = db.execute(
         select(
             Batch.branch_id,
             Batch.ingredient_id,
@@ -86,7 +86,8 @@ def _build_branch_summaries(db: Session, branches: list[Branch]) -> list[BranchS
         )
         .join(Ingredient, Batch.ingredient_id == Ingredient.id)
         .where(Batch.branch_id.in_(branch_ids))
-    ).all()
+    )
+    rows = batch_result.all() if hasattr(batch_result, "all") else []
 
     now = datetime.now(timezone.utc)  # noqa: UP017
     totals_per_branch: dict[str, dict[str, Decimal]] = {bid: {} for bid in branch_ids}
@@ -125,6 +126,7 @@ def _build_branch_summaries(db: Session, branches: list[Branch]) -> list[BranchS
         else:
             health_status = "SAFE"
 
+        branch_created_at = getattr(branch, "created_at", None)
         summaries.append(
             BranchSummary(
                 id=branch.id,
@@ -135,7 +137,7 @@ def _build_branch_summaries(db: Session, branches: list[Branch]) -> list[BranchS
                 health_status=health_status,
                 expiring_batch_count=expiring_batch_count,
                 critical_ingredient_count=critical_ingredient_count,
-                created_at=ensure_utc(branch.created_at),
+                created_at=ensure_utc(branch_created_at) if branch_created_at is not None else None,
             )
         )
     return summaries
@@ -147,8 +149,19 @@ def _build_branch_summaries(db: Session, branches: list[Branch]) -> list[BranchS
 
 
 def list_branches(db: Session) -> list[BranchSummary]:
-    branches = list(db.scalars(select(Branch).order_by(Branch.code.asc(), Branch.id.asc())).all())
-    return _build_branch_summaries(db, branches)
+    try:
+        branches = list(
+            db.execute(select(Branch).order_by(Branch.code.asc(), Branch.id.asc()))
+            .scalars()
+            .all()
+        )
+        return _build_branch_summaries(db, branches)
+    except SQLAlchemyError as exc:
+        raise ApiError(
+            status_code=503,
+            code="DATABASE_UNAVAILABLE",
+            message="Daftar cabang sementara tidak dapat dimuat dari database.",
+        ) from exc
 
 
 def create_branch(db: Session, payload: BranchCreate) -> BranchSummary:

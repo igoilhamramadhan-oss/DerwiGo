@@ -33,6 +33,7 @@ router = APIRouter(prefix="/api", tags=["Master Data"])
     "/branches",
     operation_id="listBranches",
     response_model=list[BranchSummary],
+    responses={503: {"model": ErrorResponse}},
     summary="Daftar seluruh cabang beserta ringkasan kesehatan stok",
 )
 def list_branches_endpoint(

@@ -36,6 +36,28 @@ class MessageResponse(BaseModel):
 
 
 # ---------------------------------------------------------------------------
+# Demo Session & Quota Status (E1-S2 — FR-01, RULE-02)
+# ---------------------------------------------------------------------------
+
+
+class DemoStatusResponse(BaseModel):
+    session_active: bool
+    session_runs_used: int
+    session_runs_limit: int
+    daily_runs_used: int
+    daily_runs_limit: int
+    cooldown_remaining_seconds: int
+    replay_mode: bool
+
+
+class DemoActivateResponse(BaseModel):
+    session_token: str
+    role_default: str
+    demo_credentials_note: str
+    status: DemoStatusResponse
+
+
+# ---------------------------------------------------------------------------
 # Master Data: Branches, Ingredients, Suppliers (FR-14, FR-15, RULE-11)
 # ---------------------------------------------------------------------------
 
@@ -64,7 +86,7 @@ class BranchSummary(BaseModel):
     health_status: StockHealthBadge
     expiring_batch_count: int
     critical_ingredient_count: int
-    created_at: datetime
+    created_at: datetime | None = None
 
 
 class IngredientCreate(BaseModel):

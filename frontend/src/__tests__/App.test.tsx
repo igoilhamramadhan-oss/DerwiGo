@@ -64,11 +64,14 @@ describe('DerwiGo App shell health states', () => {
   it('renders CONNECTED badge when backend returns 200 ok', async () => {
     vi.stubGlobal(
       'fetch',
-      vi
-        .fn()
-        .mockResolvedValue(
-          mockJsonResponse({ status: 'ok', database: 'connected' }, 200),
-        ),
+      vi.fn((url: string) => {
+        if (url.endsWith('/api/health')) {
+          return Promise.resolve(
+            mockJsonResponse({ status: 'ok', database: 'connected' }, 200),
+          );
+        }
+        return Promise.resolve(mockJsonResponse([], 200));
+      }),
     );
 
     render(<App />);
@@ -84,11 +87,14 @@ describe('DerwiGo App shell health states', () => {
   it('renders DEGRADED state safely when backend returns 503', async () => {
     vi.stubGlobal(
       'fetch',
-      vi
-        .fn()
-        .mockResolvedValue(
-          mockJsonResponse({ status: 'degraded', database: 'unavailable' }, 503),
-        ),
+      vi.fn((url: string) => {
+        if (url.endsWith('/api/health')) {
+          return Promise.resolve(
+            mockJsonResponse({ status: 'degraded', database: 'unavailable' }, 503),
+          );
+        }
+        return Promise.resolve(mockJsonResponse([], 200));
+      }),
     );
 
     render(<App />);
@@ -104,12 +110,19 @@ describe('DerwiGo App shell health states', () => {
 
   it('recovers from offline error when user clicks Coba Hubungkan Ulang', async () => {
     const user = userEvent.setup();
-    const fetchMock = vi
-      .fn()
-      .mockRejectedValueOnce(new TypeError('Failed to fetch'))
-      .mockResolvedValueOnce(
-        mockJsonResponse({ status: 'ok', database: 'connected' }, 200),
-      );
+    let healthCalls = 0;
+    const fetchMock = vi.fn((url: string) => {
+      if (url.endsWith('/api/health')) {
+        healthCalls += 1;
+        if (healthCalls === 1) {
+          return Promise.reject(new TypeError('Failed to fetch'));
+        }
+        return Promise.resolve(
+          mockJsonResponse({ status: 'ok', database: 'connected' }, 200),
+        );
+      }
+      return Promise.resolve(mockJsonResponse([], 200));
+    });
     vi.stubGlobal('fetch', fetchMock);
 
     render(<App />);
@@ -125,6 +138,6 @@ describe('DerwiGo App shell health states', () => {
     await waitFor(() => {
       expect(screen.getByText('CONNECTED')).toBeInTheDocument();
     });
-    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(healthCalls).toBe(2);
   });
 });

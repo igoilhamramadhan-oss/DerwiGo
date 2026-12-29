@@ -6,23 +6,45 @@
   --color-bg-subtle: var(--color-bg-subtle);
   --color-bg-card: var(--color-bg-card);
   --color-bg-inset: var(--color-bg-inset);
+  --color-bg-overlay: var(--color-bg-overlay);
   --color-border-subtle: var(--color-border-subtle);
   --color-border-strong: var(--color-border-strong);
+  --color-border-focus: var(--color-border-focus);
   --color-text-primary: var(--color-text-primary);
   --color-text-secondary: var(--color-text-secondary);
   --color-text-muted: var(--color-text-muted);
+  --color-text-inverse: var(--color-text-inverse);
   --color-emerald-50: var(--color-emerald-50);
   --color-emerald-100: var(--color-emerald-100);
   --color-emerald-200: var(--color-emerald-200);
+  --color-emerald-500: var(--color-emerald-500);
   --color-emerald-600: var(--color-emerald-600);
   --color-emerald-700: var(--color-emerald-700);
+  --color-emerald-800: var(--color-emerald-800);
   --color-amber-50: var(--color-amber-50);
+  --color-amber-100: var(--color-amber-100);
   --color-amber-200: var(--color-amber-200);
+  --color-amber-500: var(--color-amber-500);
+  --color-amber-600: var(--color-amber-600);
   --color-amber-700: var(--color-amber-700);
+  --color-terracotta-50: var(--color-terracotta-50);
+  --color-terracotta-100: var(--color-terracotta-100);
+  --color-terracotta-200: var(--color-terracotta-200);
+  --color-terracotta-500: var(--color-terracotta-500);
+  --color-terracotta-600: var(--color-terracotta-600);
+  --color-terracotta-700: var(--color-terracotta-700);
   --color-danger-50: var(--color-danger-50);
+  --color-danger-100: var(--color-danger-100);
   --color-danger-200: var(--color-danger-200);
+  --color-danger-500: var(--color-danger-500);
   --color-danger-600: var(--color-danger-600);
   --color-danger-700: var(--color-danger-700);
+  --color-info-50: var(--color-info-50);
+  --color-info-100: var(--color-info-100);
+  --color-info-200: var(--color-info-200);
+  --color-info-500: var(--color-info-500);
+  --color-info-600: var(--color-info-600);
+  --color-info-700: var(--color-info-700);
   --font-display: var(--font-display);
   --font-sans: var(--font-sans);
   --font-mono: var(--font-mono);
@@ -43,16 +65,46 @@ body {
   border-color: var(--badge-safe-border);
 }
 
+.badge-expiring {
+  background-color: var(--badge-expiring-bg);
+  color: var(--badge-expiring-text);
+  border-color: var(--badge-expiring-border);
+}
+
 .badge-pending {
   background-color: var(--badge-pending-bg);
   color: var(--badge-pending-text);
   border-color: var(--badge-pending-border);
 }
 
+.badge-transit {
+  background-color: var(--badge-transit-bg);
+  color: var(--badge-transit-text);
+  border-color: var(--badge-transit-border);
+}
+
+.badge-received {
+  background-color: var(--badge-received-bg);
+  color: var(--badge-received-text);
+  border-color: var(--badge-received-border);
+}
+
 .badge-override {
   background-color: var(--badge-override-bg);
   color: var(--badge-override-text);
   border-color: var(--badge-override-border);
+}
+
+.badge-waste {
+  background-color: var(--badge-waste-bg);
+  color: var(--badge-waste-text);
+  border-color: var(--badge-waste-border);
+}
+
+.badge-replay {
+  background-color: var(--badge-replay-bg);
+  color: var(--badge-replay-text);
+  border-color: var(--badge-replay-border);
 }
 
 .ledger-card {
@@ -65,6 +117,11 @@ body {
 }
 
 .ledger-btn {
+  height: var(--control-height-md);
+  border-radius: var(--radius-md);
+}
+
+.ledger-btn-lg {
   height: var(--control-height-lg);
   border-radius: var(--radius-md);
 }

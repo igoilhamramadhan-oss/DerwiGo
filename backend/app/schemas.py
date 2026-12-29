@@ -358,6 +358,46 @@ class HitlApproveResponse(BaseModel):
     message: str
     transfer_ticket_id: uuid.UUID | None = None
     purchase_order_id: uuid.UUID | None = None
+    idempotency_key: uuid.UUID | None = None
+    duplicate_prevented: bool = False
+
+
+# ---------------------------------------------------------------------------
+# Downstream Mock Supplier PO Webhook (E2-S2 — FR-09, RULE-10)
+# ---------------------------------------------------------------------------
+
+
+class MockSupplierPoRequest(BaseModel):
+    model_config = ConfigDict(str_strip_whitespace=True)
+
+    idempotency_key: uuid.UUID
+    supplier_id: str = Field(min_length=1, max_length=64)
+    target_branch_id: str = Field(min_length=1, max_length=64)
+    ingredient_id: str = Field(min_length=1, max_length=64)
+    qty: Decimal = Field(
+        ge=Decimal("0.01"),
+        le=Decimal("99999999.99"),
+        decimal_places=2,
+    )
+    total_cost_idr: Decimal | None = Field(
+        default=None,
+        ge=Decimal("0.00"),
+        le=Decimal("9999999999.99"),
+        decimal_places=2,
+    )
+
+
+class PurchaseOrderResponse(BaseModel):
+    po_id: uuid.UUID
+    supplier_id: str
+    target_branch_id: str
+    ingredient_id: str
+    qty: DecimalNumber
+    total_cost_idr: DecimalNumber
+    idempotency_key: uuid.UUID
+    duplicate_prevented: bool
+    status: str
+    created_at: datetime
 
 
 class ResetCounts(BaseModel):

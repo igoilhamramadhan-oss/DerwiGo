@@ -5,7 +5,7 @@ from __future__ import annotations
 import uuid
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, Header, Query
 from sqlalchemy.orm import Session
 
 from backend.app.database import get_db
@@ -68,10 +68,18 @@ def get_hitl_draft_endpoint(
         422: {"model": ErrorResponse},
         503: {"model": ErrorResponse},
     },
-    summary="Sahkan draf HITL PENDING_APPROVAL menjadi APPROVED + catat AuditLog atomik (FR-07)",
+    summary="Sahkan draf HITL PENDING_APPROVAL + terbitkan tiket IN_TRANSIT & PO idempoten (FR-07, FR-09)",
 )
 def approve_hitl_draft_endpoint(
     draft_id: uuid.UUID,
     db: Annotated[Session, Depends(get_db)],
+    idempotency_key: Annotated[
+        uuid.UUID | None,
+        Header(alias="Idempotency-Key"),
+    ] = None,
 ) -> HitlApproveResponse:
-    return hitl_service.approve_hitl_draft(db=db, draft_id=draft_id)
+    return hitl_service.approve_hitl_draft(
+        db=db,
+        draft_id=draft_id,
+        idempotency_key=idempotency_key,
+    )

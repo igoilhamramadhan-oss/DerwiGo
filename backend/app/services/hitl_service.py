@@ -17,7 +17,7 @@ from datetime import datetime, timezone
 from typing import Any
 
 from sqlalchemy import select, update
-from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from backend.app.agent import clear_agent_runs, has_active_agent_run
@@ -28,9 +28,17 @@ from backend.app.schemas import (
     HitlApproveResponse,
     HitlDraftResponse,
     HitlStatus,
+    MockSupplierPoRequest,
     ResetCounts,
 )
 from backend.app.seed import reset_simulation_data
+from backend.app.services.execution_service import (
+    ZERO_DECIMAL,
+    derive_po_idempotency_key,
+    dispatch_mock_supplier_po,
+    issue_transfer_ticket_for_draft,
+    validate_draft_execution_fields,
+)
 from backend.app.services.inventory_service import ensure_utc
 
 APPROVED_EVENT_TYPE = "HITL_APPROVED"
@@ -149,8 +157,15 @@ def _build_approval_summary(enriched: HitlDraftResponse) -> str:
     return " ".join(parts)
 
 
-def _build_approval_metadata(draft: HitlQueue) -> dict[str, Any]:
-    """Build a 13-key JSON-safe forensic snapshot stored in AuditLog.metadata_json."""
+def _build_approval_metadata(
+    draft: HitlQueue,
+    *,
+    transfer_ticket_id: uuid.UUID | None,
+    purchase_order_id: uuid.UUID | None,
+    idempotency_key: uuid.UUID | None,
+    duplicate_prevented: bool,
+) -> dict[str, Any]:
+    """Build a 17-key JSON-safe forensic snapshot stored in AuditLog.metadata_json."""
     return {
         "draft_id": str(draft.draft_id),
         "run_id": str(draft.run_id),
@@ -173,7 +188,42 @@ def _build_approval_metadata(draft: HitlQueue) -> dict[str, Any]:
         "estimated_po_cost_idr": float(draft.estimated_po_cost_idr),
         "saved_waste_value_idr": float(draft.saved_waste_value_idr),
         "waste_risk_warning": bool(draft.waste_risk_warning),
+        "transfer_ticket_id": (
+            str(transfer_ticket_id) if transfer_ticket_id is not None else None
+        ),
+        "purchase_order_id": (
+            str(purchase_order_id) if purchase_order_id is not None else None
+        ),
+        "idempotency_key": (
+            str(idempotency_key) if idempotency_key is not None else None
+        ),
+        "duplicate_prevented": bool(duplicate_prevented),
     }
+
+
+def _build_approval_message(
+    *,
+    transfer_ticket_id: uuid.UUID | None,
+    purchase_order_id: uuid.UUID | None,
+    duplicate_prevented: bool,
+) -> str:
+    """Build a clear Indonesian status message reflecting actual issued downstream records."""
+    actions: list[str] = []
+    if transfer_ticket_id is not None:
+        actions.append("tiket transfer FEFO berstatus IN_TRANSIT diterbitkan")
+    if purchase_order_id is not None:
+        if duplicate_prevented:
+            actions.append("PO pemasok memakai ulang nota idempoten (duplikat dicegah)")
+        else:
+            actions.append("PO dikirim ke Mock Webhook pemasok")
+
+    if not actions:
+        return "Draf keputusan HITL berhasil disetujui dan tercatat di Audit Log."
+    return (
+        "Draf keputusan HITL disetujui: "
+        + " serta ".join(actions)
+        + ", dan seluruh jejak tercatat di Audit Log."
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -220,8 +270,12 @@ def get_hitl_draft(db: Session, draft_id: uuid.UUID) -> HitlDraftResponse:
         ) from exc
 
 
-def approve_hitl_draft(db: Session, draft_id: uuid.UUID) -> HitlApproveResponse:
-    """Atomically transition PENDING_APPROVAL -> APPROVED and record 1 forensic AuditLog."""
+def approve_hitl_draft(
+    db: Session,
+    draft_id: uuid.UUID,
+    idempotency_key: uuid.UUID | None = None,
+) -> HitlApproveResponse:
+    """Atomically approve PENDING_APPROVAL draft, execute transfer & PO, and record AuditLog."""
     try:
         draft = db.get(HitlQueue, draft_id)
         if draft is None:
@@ -246,7 +300,6 @@ def approve_hitl_draft(db: Session, draft_id: uuid.UUID) -> HitlApproveResponse:
             .values(status="APPROVED", badges=updated_badges)
         )
         if (update_result.rowcount or 0) != 1:
-            db.rollback()
             if current_status == "PENDING_APPROVAL":
                 conflict_message = (
                     f"Draf HITL '{draft_id}' baru saja diproses oleh permintaan lain."
@@ -269,6 +322,38 @@ def approve_hitl_draft(db: Session, draft_id: uuid.UUID) -> HitlApproveResponse:
             )
 
         db.refresh(draft)
+
+        # Fail-fast guard kolom nullable sebelum menyentuh stok donor `batches`
+        validate_draft_execution_fields(draft)
+
+        transfer_ticket_id: uuid.UUID | None = None
+        purchase_order_id: uuid.UUID | None = None
+        resolved_idempotency_key: uuid.UUID | None = None
+        duplicate_prevented = False
+
+        if draft.proposed_transfer_qty > ZERO_DECIMAL:
+            transfer_ticket = issue_transfer_ticket_for_draft(db, draft)
+            transfer_ticket_id = transfer_ticket.ticket_id
+
+        if draft.proposed_po_qty > ZERO_DECIMAL:
+            assert draft.proposed_supplier_id is not None
+            po_key = derive_po_idempotency_key(draft.draft_id, idempotency_key)
+            po_payload = MockSupplierPoRequest(
+                idempotency_key=po_key,
+                supplier_id=draft.proposed_supplier_id,
+                target_branch_id=draft.target_branch_id,
+                ingredient_id=draft.ingredient_id,
+                qty=draft.proposed_po_qty,
+                total_cost_idr=draft.estimated_po_cost_idr,
+            )
+            purchase_order, duplicate_prevented = dispatch_mock_supplier_po(
+                db,
+                po_payload,
+                commit=False,
+            )
+            purchase_order_id = purchase_order.po_id
+            resolved_idempotency_key = purchase_order.idempotency_key
+
         enriched = _enrich_drafts(db, [draft])[0]
 
         audit_log = AuditLog(
@@ -276,14 +361,27 @@ def approve_hitl_draft(db: Session, draft_id: uuid.UUID) -> HitlApproveResponse:
             actor_role=MANAGER_ACTOR_ROLE,
             summary=_build_approval_summary(enriched),
             snapshot_timestamp=ensure_utc(draft.snapshot_timestamp),
-            idempotency_key=None,
+            idempotency_key=resolved_idempotency_key,
             manual_override=False,
             reject_reason=None,
-            metadata_json=_build_approval_metadata(draft),
+            metadata_json=_build_approval_metadata(
+                draft,
+                transfer_ticket_id=transfer_ticket_id,
+                purchase_order_id=purchase_order_id,
+                idempotency_key=resolved_idempotency_key,
+                duplicate_prevented=duplicate_prevented,
+            ),
         )
         db.add(audit_log)
         db.commit()
         db.refresh(audit_log)
+        audit_log_id = audit_log.id
+    except ApiError:
+        db.rollback()
+        raise
+    except IntegrityError:
+        db.rollback()
+        raise
     except SQLAlchemyError as exc:
         db.rollback()
         raise ApiError(
@@ -294,13 +392,16 @@ def approve_hitl_draft(db: Session, draft_id: uuid.UUID) -> HitlApproveResponse:
 
     return HitlApproveResponse(
         draft=enriched,
-        audit_log_id=audit_log.id,
-        message=(
-            "Draf keputusan HITL berhasil disetujui dan tercatat di Audit Log "
-            "(eksekusi tiket transfer & PO hilir disiapkan di Epik 2)."
+        audit_log_id=audit_log_id,
+        message=_build_approval_message(
+            transfer_ticket_id=transfer_ticket_id,
+            purchase_order_id=purchase_order_id,
+            duplicate_prevented=duplicate_prevented,
         ),
-        transfer_ticket_id=None,
-        purchase_order_id=None,
+        transfer_ticket_id=transfer_ticket_id,
+        purchase_order_id=purchase_order_id,
+        idempotency_key=resolved_idempotency_key,
+        duplicate_prevented=duplicate_prevented,
     )
 
 

@@ -1,155 +1,166 @@
-# [TECH SPEC] [FEAT] Issue #11: Backend API Antrean HITL, Approve Dasar & Audit Log, serta Reset Data Simulasi Penuh (E1-S4a)
-- **Target GitHub Issue:** #11
-- **Branch Terkait:** `feature/issue-11-backend-hitl-reset-api`
-- **Traceability (`PRD.md`):** `[Covers: FR-03, FR-07, RULE-02, RULE-06, RULE-12]`
-- **Arsip Permanen:** `docs/specs/issue-11-feat-backend-hitl-reset-api.md`
+# [TECH SPEC] [FEAT] Issue #13: Eksekusi Hilir PO Idempoten (Mock Webhook UUID) & Tiket Transfer FEFO IN_TRANSIT (E2-S2)
+- **Target GitHub Issue:** #13
+- **Branch Terkait:** `feature/issue-13-e2-s2-downstream-po-transfer`
+- **Traceability (`PRD.md`):** `[Covers: FR-09, RULE-10]` *(berelasi dengan `UJ-2`, `RULE-02`, `RULE-06`, `RULE-12`)*
+- **Arsip Permanen:** `docs/specs/issue-13-feat-downstream-po-transfer.md`
 - **Status Pedagogy Review (CS50 3-Sumbu):** 🟢 SIAP LANJUT *(seluruh 4 temuan CS50 Pedagogy Review telah dirapikan)*
 
 ---
 
 ## 1. Tujuan & Pijakan Fakta Repositori
-Menyediakan 4 operasi REST API backend **DerwiGo** untuk menutup gerbang **Human-in-the-Loop (HITL) dasar** dan pemulihan panggung demo (`E1-S4a`, Fase 1 dari [`docs/epics/e1-s4-command-center.md`](docs/epics/e1-s4-command-center.md)):
-1. `GET /api/hitl/queue` *(opsional `?status=`)* — baca daftar antrean HITL *server-enriched* untuk mode *read-only preview* & layar komando (`/`).
-2. `GET /api/hitl/{draft_id}` — baca detail 1 draf HITL *server-enriched*.
-3. `POST /api/hitl/{draft_id}/approve` — pengesahan draf `PENDING_APPROVAL` → `APPROVED` + pencatatan tepat 1 baris `AuditLog` secara atomik.
-4. `POST /api/demo/reset` — pembersihan & pemulihan penuh 9 tabel ke kondisi baseline sintetis bersih + `clear_agent_runs()` pasca-commit.
+Menghubungkan gerbang pengesahan **Human-in-the-Loop (HITL)** dasar (`E1-S4a`) dengan **eksekusi hilir atomik** untuk pengiriman Purchase Order (PO) idempoten ke *Mock Webhook* pemasok dan penerbitan tiket transfer internal FEFO berstatus `IN_TRANSIT` (`E2-S2`):
+1. **`POST /api/hitl/{draft_id}/approve`** *(diperluas secara backward-compatible)* — mengeksekusi transisi `PENDING_APPROVAL → APPROVED`, pemotongan stok donor `Batch.remaining_qty` secara atomik (`1A`), penerbitan `TransferTicket` (`IN_TRANSIT`, terkunci `locked_batch_id`), pengiriman `PurchaseOrder` (`SENT_TO_MOCK_WEBHOOK`) memakai `Idempotency Key` UUID (`Opsi 1`), serta pencatatan `AuditLog` dalam **1 transaksi DB atomik**.
+2. **`POST /api/mock-suppliers/webhook/po`** *(endpoint REST baru)* — loket penerima PO simulasi pemasok yang berbagi fungsi *service* inti dengan `/approve`, menerapkan *Idempotent Replay* (`201 Created` perdana / `200 OK` replay dengan `duplicate_prevented=true` + `AuditLog` `PO_DUPLICATE_PREVENTED`, `2A`) dan *Strict Fingerprint Check* (`409 IDEMPOTENCY_KEY_PAYLOAD_MISMATCH`, `3A`).
 
 - **Fakta Audit Fisik (🟢 Verified):**
-  - **Live PostgreSQL Neon (via MCP `postgres`) & ORM:** [`backend/app/models.py`](backend/app/models.py) mengonfirmasi seluruh 9 tabel aktif (`branches: 3`, `ingredients: 6`, `suppliers: 3`, `batches: 9`, `sales_logs: 5`, `hitl_queue: 0`, `transfer_tickets: 0`, `purchase_orders: 0`, `audit_logs: 0`). Seluruh *Foreign Key* memakai `ON DELETE RESTRICT`, `hitl_queue.status` dijaga `ck_hitl_queue_valid_status` (`PENDING_APPROVAL`, `APPROVED`, `MANUAL_OVERRIDE`, `REJECTED`, `STALE_REPLAN_REQUIRED`), dan tabel `audit_logs` **tidak memiliki kolom `draft_id` maupun `run_id`** (keterlacakan forensik disimpan di `metadata_json` bertipe `JSONB`).
-  - **Pola Router, Guard, & Error Handling:** [`backend/app/routers/master_data.py`](backend/app/routers/master_data.py) dan [`backend/app/routers/inventory.py`](backend/app/routers/inventory.py) menggunakan pola *thin router* dengan `dependencies=[Depends(require_demo_session)]` dari [`backend/app/dependencies.py`](backend/app/dependencies.py) (`401 DEMO_SESSION_REQUIRED`) serta `ApiError` yang dirender seragam oleh handler [`backend/app/main.py`](backend/app/main.py). Normalisasi waktu lintas-dialek (SQLite `pytest` vs Neon) memakai `ensure_utc()` di [`backend/app/services/inventory_service.py`](backend/app/services/inventory_service.py).
-  - **Kondisi `seed.py` & `agent.py`:** `seed_baseline(session)` di [`backend/app/seed.py`](backend/app/seed.py) saat ini selalu `session.commit()` dan hanya *insert* baris yang hilang (100% bebas dependensi HTTP/FastAPI). Sementara [`backend/app/agent.py`](backend/app/agent.py) menyimpan `_AGENT_RUNS` in-memory dengan *short-lived DB session* per langkah SSE dan belum memiliki helper pengecekan run aktif `RUNNING`.
-  - **Lingkungan Python & Kontrak OpenAPI:** `backend/.venv` menggunakan **Python 3.10.6** (wajib `datetime.now(timezone.utc)` + `# noqa: UP017`, bukan `datetime.UTC`). [`docs/api/openapi.json`](docs/api/openapi.json) saat ini diekspor langsung dari FastAPI menggunakan [`scripts/export_openapi.py`](scripts/export_openapi.py).
-  - **Catatan `conftest.py`:** `FailingSessionStub` di [`backend/tests/conftest.py`](backend/tests/conftest.py) belum mengimplementasikan method `rollback()`; oleh karena itu tes `503` pada `test_hitl_and_reset_api.py` akan memakai stub lokal `FailingRollbackSessionStub` agar `conftest.py` tetap 0 sentuhan dan pemanggilan `rollback()` dapat diverifikasi eksplisit.
+  - **Live PostgreSQL Neon (via MCP `postgres`) & ORM ([`backend/app/models.py`](../../backend/app/models.py)):** Seluruh 5 tabel yang disentuh (`batches`, `hitl_queue`, `transfer_tickets`, `purchase_orders`, `audit_logs`) 100% sinkron dengan ORM, termasuk constraint live `purchase_orders_idempotency_key_key (UNIQUE)` pada `purchase_orders.idempotency_key`, `ck_batches_qty_non_negative (remaining_qty >= 0)`, `ck_transfer_tickets_valid_status ('IN_TRANSIT', 'RECEIVED')`, dan `ck_audit_logs_valid_actor_role ('MANAGER', 'KITCHEN_HEAD', 'AI_AGENT', 'SYSTEM')`. **0 migrasi Alembic baru diperlukan.**
+  - **Titik Sambung Kode Eksisting:**
+    - [`backend/app/services/hitl_service.py`](../../backend/app/services/hitl_service.py) (L217–L307): `approve_hitl_draft()` memakai Conditional Atomic `UPDATE` (`WHERE draft_id = :id AND status = 'PENDING_APPROVAL'`), menulis 1 `AuditLog` (`metadata_json` 13 kunci), dan mengembalikan `transfer_ticket_id=None`, `purchase_order_id=None`.
+    - [`backend/app/routers/hitl.py`](../../backend/app/routers/hitl.py) (L53–L77): `POST /api/hitl/{draft_id}/approve` sudah dilindungi `Depends(require_demo_session)` (`401 DEMO_SESSION_REQUIRED`).
+    - [`backend/app/routers/mock_suppliers.py`](../../backend/app/routers/mock_suppliers.py) (L1–L28): saat ini baru mengekspos `GET /api/mock-suppliers/catalog`.
+    - [`backend/app/services/inventory_service.py`](../../backend/app/services/inventory_service.py) (L268–L277): memuat rumus harga efektif pemasok (`unit_price_idr > 0` atau `ingredient.unit_cost_idr * supplier.price_multiplier`, dibulatkan `TWO_DECIMAL_PLACES`, `ROUND_HALF_UP`).
+    - [`backend/app/main.py`](../../backend/app/main.py) (L50–L81): merender `ApiError`, `RequestValidationError` (`422`), dan fallback `IntegrityError` (`409`) secara seragam ke `ErrorResponse`.
+    - [`backend/tests/conftest.py`](../../backend/tests/conftest.py) (L194–L200): `isolated_db_session` memakai `join_transaction_mode="create_savepoint"`, sehingga `with db.begin_nested():` bekerja mulus di SQLite in-memory maupun Neon PostgreSQL.
+    - [`backend/tests/test_hitl_and_reset_api.py`](../../backend/tests/test_hitl_and_reset_api.py) (L313–L373): `test_approve_hitl_draft_atomic_updates_status_and_creates_forensic_audit_log` saat ini masih mengunci `transfer_ticket_id is None`, `purchase_order_id is None`, `audit.idempotency_key is None`, dan tepat 13 kunci `metadata_json` era `E1-S4a` (wajib diselaraskan secara sadar).
+  - **Lingkungan Runtime:** `backend/.venv/bin/python` adalah **Python 3.12.3** (tetap memakai `datetime.now(timezone.utc)` + `# noqa: UP017` agar kompatibel dengan rekan tim di Python 3.10).
 
 ---
 
-## 2. Konsensus Arsitektur Terkunci (Dari `/design-review #11`)
-1. **Isu 1 — Conditional Atomic `UPDATE` pada *Approve* Dasar (`Opsi 1`):**
-   - `approve_hitl_draft(db, draft_id)` memverifikasi keberadaan draf (`404 HITL_DRAFT_NOT_FOUND`), lalu mengeksekusi pernyataan lintas-dialek `update(HitlQueue).where(HitlQueue.draft_id == draft_id, HitlQueue.status == "PENDING_APPROVAL").values(status="APPROVED")`.
-   - Bila `result.rowcount != 1`, simpan `current_status = draft.status` **sebelum** memanggil `db.rollback()`, lalu lempar `409 HITL_DRAFT_ALREADY_PROCESSED` (0 `AuditLog` baru). Bila `1`, panggil `db.refresh(draft)`, sisipkan tepat 1 baris `AuditLog` (`event_type="HITL_APPROVED"`, `actor_role="MANAGER"`, `manual_override=False`, `snapshot_timestamp=ensure_utc(draft.snapshot_timestamp)`), lalu lakukan **1 `db.commit()` atomik**; seluruh alur DB dibungkus 1 blok `try ... except SQLAlchemyError:` (`db.rollback()` + `503 DATABASE_UNAVAILABLE`) sembari membiarkan `ApiError` lewat.
-   - *Anti-Spoofing:* Endpoint `POST /api/hitl/{draft_id}/approve` tidak menerima request body; seluruh nilai status, peran, dan `snapshot_timestamp` berasal dari server & DB.
-2. **Isu 2 — *Fail-Fast Guard* `409 AGENT_RUN_IN_PROGRESS` saat Reset (`Opsi 1`):**
-   - Tambahkan helper ringan `has_active_agent_run() -> bool` (~3 baris) di [`backend/app/agent.py`](backend/app/agent.py) tanpa menyentuh generator SSE `E1-S3`.
-   - Sebelum `POST /api/demo/reset` menghapus data, jika `has_active_agent_run()` bernilai `True`, langsung tolak `409 AGENT_RUN_IN_PROGRESS` sehingga tidak mungkin terjadi *ghost draft write* ke `hitl_queue` yang baru direset.
-3. **Isu 3 — Hybrid Read Model (5 Nama Master) & *Structured Audit Snapshot* (`Opsi 3`):**
-   - `HitlDraftResponse` memuat seluruh 20 kolom `HitlQueue` (`DecimalNumber`, UTC via `ensure_utc()`) + persis **5 field *enrichment* master** (`target_branch_name`, `source_branch_name`, `ingredient_name`, `ingredient_unit`, `proposed_supplier_name`) melalui maksimal **3 kueri ringan `IN (...)`** (0 N+1), terurut deterministik `created_at DESC, draft_id DESC`.
-   - `HitlApproveResponse` menyediakan slot opsional `transfer_ticket_id: uuid.UUID | None = None` dan `purchase_order_id: uuid.UUID | None = None` agar `docs/api/openapi.json` bebas *breaking change* saat `E2-S2` masuk.
-   - `AuditLog.metadata_json` menyimpan *immutable snapshot* forensik lengkap (`draft_id`, `run_id`, `target_branch_id`, `source_branch_id`, `locked_batch_id`, `ingredient_id`, `proposed_transfer_qty`, `proposed_po_qty`, `proposed_supplier_id`, `estimated_transfer_cost_idr`, `estimated_po_cost_idr`, `saved_waste_value_idr`, `waste_risk_warning`) untuk kesiapan `/audit-logs` (`E2-S4`).
-4. **Isu 4 — *Clean Layering* `seed.py` Murni DB + `execute_demo_reset()` + `ResetCounts` 9-Tabel (`Opsi 1`):**
-   - [`backend/app/seed.py`](backend/app/seed.py) tetap 100% murni lapisan DB (0 import FastAPI/`ApiError`/`agent.py`): `seed_baseline(session, *, commit: bool = True)` tetap *backward-compatible*, dan `reset_simulation_data(session)` menghapus 9 tabel sesuai urutan aman `ON DELETE RESTRICT` (`AuditLog → PurchaseOrder → TransferTicket → HitlQueue → SalesLog → Batch → Supplier → Ingredient → Branch`), `session.expunge_all()` (menghindari jebakan `autoflush=False` & *stale identity map*), `flush()`, `seed_baseline(session, commit=False)`, lalu 1 `commit()` atomik (rollback & re-raise `SQLAlchemyError`).
-   - `hitl_service.execute_demo_reset(db)` menjalankan guard `409`, memanggil `seed.reset_simulation_data(db)` (tangkap `SQLAlchemyError` → `503 DATABASE_UNAVAILABLE`), memanggil `clear_agent_runs()` **hanya pasca-commit**, menjaga `_ACTIVE_SESSIONS` ([`backend/app/demo_session.py`](backend/app/demo_session.py)) beserta counter kuota `RULE-03` tetap utuh, dan mengembalikan `DemoResetResponse` dengan `ResetCounts` seluruh 9 tabel (`branches: 3`, `ingredients: 6`, `suppliers: 3`, `batches: 9`, `sales_logs: 5`, `hitl_queue: 0`, `transfer_tickets: 0`, `purchase_orders: 0`, `audit_logs: 0`).
-   - Route `POST /api/demo/reset` di [`backend/app/main.py`](backend/app/main.py) tetap *thin* dengan `dependencies=[Depends(require_demo_session)]` (`401 DEMO_SESSION_REQUIRED`).
+## 2. Konsensus Arsitektur Terkunci (Dari `/design-review #13`)
+1. **Isu 1 — Pemotongan Stok Donor via *Conditional Atomic UPDATE* (`Opsi 1`):**
+   - Kuantisasi `transfer_qty = draft.proposed_transfer_qty.quantize(TWO_DECIMAL_PLACES, rounding=ROUND_HALF_UP)`.
+   - Jalankan 1 kueri SQLAlchemy Core: `update(Batch).where(Batch.batch_id == draft.locked_batch_id, Batch.branch_id == draft.source_branch_id, Batch.ingredient_id == draft.ingredient_id, Batch.remaining_qty >= transfer_qty).values(remaining_qty=Batch.remaining_qty - transfer_qty)`.
+   - Jika `(result.rowcount or 0) != 1`: baca `db.get(Batch, draft.locked_batch_id)` untuk menyusun pesan error informatif (`available_qty` / mismatch cabang atau bahan), lalu lempar `ApiError(409, "INSUFFICIENT_DONOR_BATCH_STOCK", ...)` yang memicu `db.rollback()` penuh di `approve_hitl_draft()`.
+   - Jika `1`: buat `TransferTicket(source_branch_id=..., target_branch_id=..., locked_batch_id=..., ingredient_id=..., qty=transfer_qty, status="IN_TRANSIT")` dan `db.flush()` untuk mendapatkan `ticket_id` dalam transaksi yang sama.
+2. **Isu 2 — *Pre-Lookup* + Savepoint `begin_nested()` Recovery pada `UNIQUE(idempotency_key)` (`Opsi 1`):**
+   - `dispatch_mock_supplier_po(db, payload, *, commit=True)` terlebih dahulu melakukan `SELECT PurchaseOrder WHERE idempotency_key = :key`.
+   - Jika sudah ada → jalankan *Strict Fingerprint Check* (`3A`): cocok → set `duplicate_prevented = True`, sisipkan 1 `AuditLog(event_type="PO_DUPLICATE_PREVENTED", actor_role="SYSTEM", idempotency_key=...)`, kembalikan `(existing_po, True)`; beda → lempar `409 IDEMPOTENCY_KEY_PAYLOAD_MISMATCH`.
+   - Jika belum ada → validasi eksistensi `Supplier`, `Branch`, `Ingredient` (`404` bila hilang), hitung/normalisasi `total_cost_idr`, lalu bungkus `db.add(po)` + `db.flush()` di dalam `with db.begin_nested():`. Bila terjadi `IntegrityError` paralel, savepoint otomatis *rollback* tanpa merusak transaksi induk; baca ulang `PurchaseOrder` berdasarkan `idempotency_key` (jika ditemukan, terapkan *Strict Fingerprint Check* `3A` yang sama; jika `None` berarti constraint lain, *re-raise*).
+3. **Isu 3 — Guard Defensif Kolom `nullable` & *Quoted-Price Pass-Through + Server Fallback* (`Opsi 1`):**
+   - Guard defensif sebelum eksekusi draf: jika `proposed_transfer_qty > 0` namun `source_branch_id is None` atau `locked_batch_id is None`, atau `proposed_po_qty > 0` namun `proposed_supplier_id is None` → lempar `409 INVALID_HITL_DRAFT_STATE` (memicu *full rollback*).
+   - Ekstrak fungsi murni `compute_effective_unit_price(supplier: Supplier, ingredient: Ingredient | None) -> Decimal | None` di `backend/app/services/inventory_service.py` agar dipakai bersama oleh `get_mock_supplier_catalog()` dan `execution_service.py` (0 duplikasi rumus harga).
+   - Pada `MockSupplierPoRequest`, `total_cost_idr: Decimal | None = None` bersifat opsional (`ge=0` bila dikirim): jalur `/approve` meneruskan `draft.estimated_po_cost_idr` (100% dari DB server), sedangkan jalur langsung `/webhook/po` menghitung otomatis `(effective_unit_price * qty).quantize(TWO_DECIMAL_PLACES)` jika `total_cost_idr is None`. *Fingerprint* `3A` membandingkan tepat **4 field inti**: `supplier_id`, `target_branch_id`, `ingredient_id`, dan `qty` (terkuantisasi 2 desimal).
+4. **Isu 4 — Perilaku Idempoten Seragam, `HitlApproveResponse` Ekstensibel, & 17 Kunci `AuditLog` (`Opsi 1`):**
+   - `approve_hitl_draft(db, draft_id, idempotency_key=None)` memanggil `dispatch_mock_supplier_po(..., commit=False)` tanpa percabangan mode: alur normal (UUID baru / deterministik `uuid5(NAMESPACE_URL, f"derwigo:po:{draft_id}")`) menghasilkan tepat **1 `AuditLog`** (`HITL_APPROVED`, `actor_role="MANAGER"`, `idempotency_key` terisi bila ada PO); kasus langka header `Idempotency-Key` lama dengan payload identik memakai ulang PO lama (`duplicate_prevented=True`) + mencatat `PO_DUPLICATE_PREVENTED` & `HITL_APPROVED`; payload beda → rollback penuh `409 IDEMPOTENCY_KEY_PAYLOAD_MISMATCH`.
+   - `HitlApproveResponse` mempertahankan seluruh field `E1-S4a` + menambah field opsional ber-default aman: `idempotency_key: uuid.UUID | None = None` dan `duplicate_prevented: bool = False`, serta `message` dinamis sesuai dokumen yang diterbitkan.
+   - `AuditLog.metadata_json` mempertahankan seluruh 13 kunci forensik `E1-S4a` + menambah 4 kunci hilir: `transfer_ticket_id`, `purchase_order_id`, `idempotency_key`, `duplicate_prevented` (total 17 kunci JSON-safe).
 
 ---
 
 ## 3. Sisi Gelap & Biaya Laten (*Trade-Off* & Kompromi)
-- **Zero Dependensi Eksternal Baru:** Tidak ada penambahan paket di `backend/requirements.txt` (0 dampak ukuran build/image).
-- **Sinkronisasi Identity Map pasca-`update()` Core:** Karena `approve_hitl_draft()` memakai SQLAlchemy Core `update(HitlQueue)...` setelah `db.get()`, wajib memanggil `db.refresh(draft)` sebelum merakit `HitlDraftResponse` agar status respons tidak menampilkan `"PENDING_APPROVAL"` yang basi.
-- **Guard `409` Saat SSE `RUNNING`:** Pengguna tidak bisa memaksa reset selama 5–15 detik saat simulasi Gemini sedang berjalan; Frontend (`E1-S4b`) perlu ikut menonaktifkan tombol Reset saat stream SSE aktif dan menampilkan pesan ramah jika `409` diterima.
-- **Batas Scope `E1-S4a` vs `E2-S1`/`E2-S2`:** *Approve* dasar pada tiket ini belum mengubah stok `batches`, belum menerbitkan `TransferTicket` (`IN_TRANSIT`), belum mengirim PO ke *Mock Webhook*, dan belum menjalankan *Pre-Flight State Check* 12 jam—seluruhnya sudah diberi slot respons (`transfer_ticket_id: null`, `purchase_order_id: null`) agar menempel mulus di Epik 2.
+- **Zero Dependensi Baru:** `backend/requirements.txt` tidak berubah (0 tambahan ukuran image maupun risiko kompatibilitas).
+- **Pemanggilan *In-Process* vs HTTP Loopback:** Jalur `/approve` memanggil fungsi `dispatch_mock_supplier_po()` secara *in-process* demi transaksi tunggal *all-or-nothing* dan 0% risiko *self-HTTP deadlock* di hosting 1-worker; jalur HTTP penuhnya tetap diuji & didemokan langsung melalui `POST /api/mock-suppliers/webhook/po`.
+- **Biaya Savepoint `begin_nested()`:** Menambah ~12 baris penanganan `IntegrityError` di `execution_service.py` serta 1 skenario uji simulasi *race condition* di `pytest` agar cabang *recovery* tidak menjadi *dead code*.
+- **Penyelarasan Tes `E1-S4a`:** 1 tes di `backend/tests/test_hitl_and_reset_api.py` wajib diperbarui secara sadar karena `POST /api/hitl/{draft_id}/approve` kini benar-benar menerbitkan tiket `IN_TRANSIT`, memotong `BATCH-B-SLM-01` (`14.00 → 6.50 kg`), membuat PO, dan mengisi `AuditLog.idempotency_key`.
 
 ---
 
 ## 4. Peta Berkas Terdampak (*Blast Radius*)
 
-### Berkas Eksisting yang Dimodifikasi (5 Berkas)
-- `backend/app/schemas.py` — tambahkan `HitlStatus`, `HitlDraftResponse`, `HitlApproveResponse`, `ResetCounts`, dan `DemoResetResponse`.
-- `backend/app/seed.py` — tambahkan konstanta `RESET_DELETE_ORDER`, parameter opsional `commit: bool = True` pada `seed_baseline()`, dan fungsi `reset_simulation_data(session)`.
-- `backend/app/agent.py` — tambahkan helper aditif `has_active_agent_run() -> bool` (~3 baris, 0 perubahan pada generator SSE).
-- `backend/app/main.py` — daftarkan `hitl.router` dan tambahkan endpoint *thin* `POST /api/demo/reset` dengan `Depends(require_demo_session)`.
-- `docs/api/openapi.json` — diekspor ulang secara deterministik melalui `python scripts/export_openapi.py`.
+### Berkas Baru yang Dibuat (2 Berkas)
+- `backend/app/services/execution_service.py` — fungsi linear konkret untuk derivasi UUID v5, pemotongan stok donor atomik + penerbitan `TransferTicket` (`IN_TRANSIT`), pemrosesan *Mock Webhook* PO idempoten (`2A` + `3A` + savepoint `IntegrityError`), dan serialisasi `PurchaseOrderResponse`.
+- `backend/tests/test_downstream_execution_api.py` — rangkaian tes `pytest` lengkap mencakup AC-1 s.d. AC-6, 3 Invariant, 3 Rejection Criteria, dan simulasi *fallback* `IntegrityError`.
 
-### Berkas Baru yang Dibuat (3 Berkas)
-- `backend/app/services/hitl_service.py` — fungsi linear konkret `list_hitl_queue()`, `get_hitl_draft()`, `approve_hitl_draft()`, helper `_enrich_drafts()`, dan `execute_demo_reset()`.
-- `backend/app/routers/hitl.py` — router *thin* `/api/hitl` (`GET /queue`, `GET /{draft_id}`, `POST /{draft_id}/approve`).
-- `backend/tests/test_hitl_and_reset_api.py` — rangkaian tes otomatis `pytest` (`T2`) untuk seluruh Happy Path, 3 Invariant, dan error paths (`401`, `404`, `409`, `422`, `503`).
+### Berkas Eksisting yang Dimodifikasi (7 Berkas)
+- `backend/app/schemas.py` — tambahkan `MockSupplierPoRequest`, `PurchaseOrderResponse`, serta perluas `HitlApproveResponse` (`idempotency_key`, `duplicate_prevented`).
+- `backend/app/services/inventory_service.py` — ekstrak fungsi murni `compute_effective_unit_price(supplier, ingredient)` dan pakai ulang di `get_mock_supplier_catalog()`.
+- `backend/app/services/hitl_service.py` — sambungkan `approve_hitl_draft()` ke `execution_service` dalam 1 transaksi atomik (dengan `except ApiError: db.rollback(); raise`), perbarui `_build_approval_summary()`, `_build_approval_metadata()` (17 kunci), dan `message` dinamis.
+- `backend/app/routers/hitl.py` — tambahkan parameter opsional `Idempotency-Key` header (`uuid.UUID | None`) pada `POST /api/hitl/{draft_id}/approve`.
+- `backend/app/routers/mock_suppliers.py` — tambahkan endpoint `POST /api/mock-suppliers/webhook/po` (`require_demo_session`, `201 Created` perdana / `200 OK` *idempotent replay*).
+- `backend/tests/test_hitl_and_reset_api.py` — selaraskan assertion `test_approve_hitl_draft_atomic_updates_status_and_creates_forensic_audit_log` terhadap hasil eksekusi hilir `E2-S2`.
+- `docs/api/openapi.json` — diregenerasi melalui `backend/.venv/bin/python scripts/export_openapi.py`.
 
-### Scope OUT (Dilarang Disentuh pada Issue #11)
-- Seluruh berkas di `frontend/` (dikerjakan di Fase 2 `E1-S4b`).
-- `backend/migrations/`, `backend/app/models.py`, `backend/app/database.py`, `backend/app/demo_session.py`, dan `backend/tests/conftest.py`.
-- Endpoint `post_agent_what_if` di `backend/app/main.py` (tetap utuh untuk 0 regresi `E1-S3`).
-- Fitur Epik 2–3 (*Pre-Flight State Check*, *Edit & Approve* / `MANUAL_OVERRIDE`, *Reject Re-plan*, `TransferTicket`, `PurchaseOrder` + *Idempotency Key*, dan kuota harian DB `Q1`).
+### Scope OUT (Dilarang Disentuh pada Issue #13)
+- `backend/app/models.py`, `backend/migrations/*`, `backend/app/database.py`, `backend/app/demo_session.py`, `backend/tests/conftest.py`.
+- Seluruh berkas di `frontend/` (`E1-S4b`, `E2-S3b`, `E2-S4`, `E2-S5b`).
+- Logika *Pre-Flight State Check* 12 jam, *Edit & Approve* (`MANUAL_OVERRIDE`), *Reject* maks 2×, & *Retry* (`E2-S1`).
+- Endpoint daftar & konfirmasi penerimaan `/logistics` (`IN_TRANSIT → RECEIVED`) serta `/audit-logs` (`E2-S4`).
 
 ---
 
 ## 5. Rencana Implementasi *Bottom-Up*
 
-> Analogi alur: kita siapkan **formulir kontrak data & prosedur bersih-bersih gudang DB** dulu (`schemas.py`, `seed.py`, `agent.py`), lalu bangun **meja proses linear** (`hitl_service.py`), pasangkan **loket REST API** (`routers/hitl.py`, `main.py`), sinkronkan **buku menu OpenAPI** (`openapi.json`), dan uji seluruh skenario dengan **`pytest`**.
+> Analogi alur: kita siapkan **formulir kontrak PO & kalkulator harga bersama** dulu (`schemas.py`, `inventory_service.py`), bangun **mesin eksekusi gudang & webhook anti-ganda** (`execution_service.py`), sambungkan ke **loket Approve HITL & loket Mock Webhook** (`hitl_service.py`, `routers/hitl.py`, `routers/mock_suppliers.py`), perbarui **buku menu OpenAPI** (`openapi.json`), lalu kunci semuanya dengan **tes otomatis `pytest`**.
 
-### Langkah 1 — Lapisan Skema & Data (`backend/app/schemas.py`, `backend/app/seed.py`, `backend/app/agent.py`)
+### Langkah 1 — Lapisan Skema & Helper Harga Bersama (`backend/app/schemas.py`, `backend/app/services/inventory_service.py`)
 1. **`backend/app/schemas.py`:**
-   - Tambahkan `HitlStatus = Literal["PENDING_APPROVAL", "APPROVED", "MANUAL_OVERRIDE", "REJECTED", "STALE_REPLAN_REQUIRED"]` serta helper `OptionalHitlStatus = Annotated[HitlStatus | None, BeforeValidator(_empty_str_to_none)]` agar query `?status=` kosong/spasi ternormalisasi mulus ke `None` (*tanpa filter*, konsisten dengan `?branch_id=` & `SupplierCreate`) sementara enum OpenAPI tetap utuh dan nilai asing tetap ditolak `422`.
-   - Tambahkan `HitlDraftResponse` (20 kolom `HitlQueue` memakai `DecimalNumber` untuk 6 angka `Decimal` + 5 field enrichment master: `target_branch_name`, `source_branch_name`, `ingredient_name`, `ingredient_unit`, `proposed_supplier_name`).
-   - Tambahkan `HitlApproveResponse` (`draft: HitlDraftResponse`, `audit_log_id: uuid.UUID`, `message: str`, `transfer_ticket_id: uuid.UUID | None = None`, `purchase_order_id: uuid.UUID | None = None`).
-   - Tambahkan `ResetCounts` (9 field `int`: `branches`, `ingredients`, `suppliers`, `batches`, `sales_logs`, `hitl_queue`, `transfer_tickets`, `purchase_orders`, `audit_logs`) dan `DemoResetResponse` (`message: str`, `reset_at: datetime`, `counts: ResetCounts`).
-2. **`backend/app/seed.py`:**
-   - Impor `delete` dari `sqlalchemy` serta 4 model transaksional tambahan (`AuditLog`, `HitlQueue`, `PurchaseOrder`, `TransferTicket`).
-   - Definisikan `RESET_DELETE_ORDER = (AuditLog, PurchaseOrder, TransferTicket, HitlQueue, SalesLog, Batch, Supplier, Ingredient, Branch)`.
-   - Perbarui signature `seed_baseline(session: Session, *, commit: bool = True) -> dict[str, int]`: jika `commit` bernilai `True` jalankan `session.commit()`, jika `False` jalankan `session.flush()`.
-   - Tambahkan `reset_simulation_data(session: Session) -> dict[str, int]`: jalankan ordered `session.execute(delete(model))` untuk seluruh `RESET_DELETE_ORDER`, panggil `session.expunge_all()` (mengosongkan objek pending/expired di `identity_map` agar aman dengan `autoflush=False`), `session.flush()`, `seeded = seed_baseline(session, commit=False)`, lalu `session.commit()` tunggal. Jika terjadi `SQLAlchemyError`, jalankan `session.rollback()` lalu `raise`. Kembalikan dict lengkap 9 hitungan (`**seeded` + 4 tabel transaksional bernilai `0`).
-3. **`backend/app/agent.py`:**
-   - Tambahkan helper 3 baris `has_active_agent_run() -> bool` tepat di bawah `clear_agent_runs()` yang mengembalikan `any(run.status == "RUNNING" for run in _AGENT_RUNS.values())`.
+   - Perluas `HitlApproveResponse` secara *backward-compatible*:
+     - Pertahankan `draft`, `audit_log_id`, `message`, `transfer_ticket_id: uuid.UUID | None = None`, `purchase_order_id: uuid.UUID | None = None`.
+     - Tambahkan `idempotency_key: uuid.UUID | None = None` dan `duplicate_prevented: bool = False`.
+   - Tambahkan `MockSupplierPoRequest` (`model_config = ConfigDict(str_strip_whitespace=True)`):
+     - `idempotency_key: uuid.UUID`
+     - `supplier_id: str = Field(min_length=1, max_length=64)`
+     - `target_branch_id: str = Field(min_length=1, max_length=64)`
+     - `ingredient_id: str = Field(min_length=1, max_length=64)`
+     - `qty: Decimal = Field(ge=Decimal("0.01"), le=Decimal("99999999.99"), decimal_places=2)`
+     - `total_cost_idr: Decimal | None = Field(default=None, ge=Decimal("0.00"), le=Decimal("9999999999.99"), decimal_places=2)`
+   - Tambahkan `PurchaseOrderResponse`:
+     - `po_id: uuid.UUID`, `supplier_id: str`, `target_branch_id: str`, `ingredient_id: str`, `qty: DecimalNumber`, `total_cost_idr: DecimalNumber`, `idempotency_key: uuid.UUID`, `duplicate_prevented: bool`, `status: str`, `created_at: datetime`.
+2. **`backend/app/services/inventory_service.py`:**
+   - Ekstrak fungsi murni `compute_effective_unit_price(supplier: Supplier, ingredient: Ingredient | None) -> Decimal | None` (jika `supplier.unit_price_idr > 0` kembalikan kuantisasi 2 desimal; jika `ingredient is not None` kembalikan `(ingredient.unit_cost_idr * supplier.price_multiplier).quantize(TWO_DECIMAL_PLACES, ROUND_HALF_UP)`; selain itu `None`).
+   - Panggil `compute_effective_unit_price()` dari dalam `get_mock_supplier_catalog()` agar 0 duplikasi logika.
 
-### Langkah 2 — Lapisan Logika Bisnis Linear (`backend/app/services/hitl_service.py`)
-1. Buat modul `backend/app/services/hitl_service.py` dengan 1 helper *batch lookup* dan 4 fungsi publik linear (memakai ulang `ensure_utc` dari `backend.app.services.inventory_service`):
-   - **`_enrich_drafts(db: Session, drafts: list[HitlQueue]) -> list[HitlDraftResponse]`:** Bila `drafts` kosong langsung kembalikan `[]`. Kumpulkan set unik `branch_ids` (gabungan `target_branch_id` & `source_branch_id` non-`None`), `ingredient_ids`, dan `supplier_ids` (`proposed_supplier_id` non-`None`). Jalankan maksimal 3 kueri `IN (...)` ke `Branch`, `Ingredient`, dan `Supplier` (lewati kueri `Supplier` bila set kosong), lalu rakit `HitlDraftResponse` dengan `ensure_utc()` pada `snapshot_timestamp` & `created_at`.
-   - **`list_hitl_queue(db: Session, status_filter: HitlStatus | None = None) -> list[HitlDraftResponse]`:** Kueri `select(HitlQueue)` dengan filter opsional `HitlQueue.status == status_filter`, urutkan `HitlQueue.created_at.desc(), HitlQueue.draft_id.desc()`, lalu perkaya via `_enrich_drafts()`. Tangkap `SQLAlchemyError` → `ApiError(503, "DATABASE_UNAVAILABLE", ...)`.
-   - **`get_hitl_draft(db: Session, draft_id: uuid.UUID) -> HitlDraftResponse`:** Ambil `db.get(HitlQueue, draft_id)`; jika `None` lempar `ApiError(404, "HITL_DRAFT_NOT_FOUND", ...)`; jika ada kembalikan `_enrich_drafts(db, [draft])[0]`. Tangkap `SQLAlchemyError` → `503 DATABASE_UNAVAILABLE`.
-   - **`approve_hitl_draft(db: Session, draft_id: uuid.UUID) -> HitlApproveResponse`:** Bungkus seluruh langkah 1–4 dalam 1 blok `try ... except SQLAlchemyError:` (`db.rollback()` + `ApiError(503, "DATABASE_UNAVAILABLE", ...)`) dengan membiarkan `ApiError` terlempar alami:
-     1. Ambil `draft = db.get(HitlQueue, draft_id)` → jika `None`, lempar `ApiError(404, "HITL_DRAFT_NOT_FOUND", ...)`.
-     2. Jalankan `update(HitlQueue).where(HitlQueue.draft_id == draft_id, HitlQueue.status == "PENDING_APPROVAL").values(status="APPROVED")`.
-     3. Jika `(result.rowcount or 0) != 1`, simpan dulu `current_status = draft.status` **sebelum** memanggil `db.rollback()` (mencegah *expired attribute lazy-select* di SQLAlchemy 2.0), lalu lempar `ApiError(409, "HITL_DRAFT_ALREADY_PROCESSED", ...)` dengan detail `draft_id` & `current_status`.
-     4. Panggil `db.refresh(draft)`, bentuk `enriched = _enrich_drafts(db, [draft])[0]`, susun `summary` bahasa Indonesia yang ringkas + `metadata_json` snapshot forensik 13 kunci bertipe JSON-safe (`str` untuk `draft_id`, `run_id`, `target_branch_id`, `ingredient_id`; `str | None` untuk `source_branch_id`, `locked_batch_id`, `proposed_supplier_id`; `float` untuk 5 nilai `Decimal`: `proposed_transfer_qty`, `proposed_po_qty`, `estimated_transfer_cost_idr`, `estimated_po_cost_idr`, `saved_waste_value_idr`; dan `bool` untuk `waste_risk_warning`), sisipkan 1 baris `AuditLog(event_type="HITL_APPROVED", actor_role="MANAGER", summary=..., snapshot_timestamp=ensure_utc(draft.snapshot_timestamp), idempotency_key=None, manual_override=False, reject_reason=None, metadata_json=...)`, lalu jalankan 1 `db.commit()` atomik & `db.refresh(audit_log)`.
-     5. Kembalikan `HitlApproveResponse(draft=enriched, audit_log_id=audit_log.id, message=..., transfer_ticket_id=None, purchase_order_id=None)`.
-   - **`execute_demo_reset(db: Session) -> DemoResetResponse`:** (dipisah komentar bagian jelas di bawah fungsi HITL)
-     1. Jika `has_active_agent_run()` → lempar `ApiError(409, "AGENT_RUN_IN_PROGRESS", ...)`.
-     2. Panggil `counts_dict = reset_simulation_data(db)` dalam `try/except SQLAlchemyError` → `ApiError(503, "DATABASE_UNAVAILABLE", ...)` (tanpa memanggil `clear_agent_runs()`).
-     3. Panggil `clear_agent_runs()` **hanya setelah commit sukses** (tidak menyentuh `demo_session._ACTIVE_SESSIONS`).
-     4. Kembalikan `DemoResetResponse(message=..., reset_at=datetime.now(timezone.utc), counts=ResetCounts(**counts_dict))`.
+### Langkah 2 — Lapisan Logika Bisnis Linear (`backend/app/services/execution_service.py`)
+Buat modul baru dengan konstanta eksplisit (`TRANSFER_STATUS_IN_TRANSIT`, `PO_STATUS_SENT`, `PO_DUPLICATE_EVENT_TYPE`, `SYSTEM_ACTOR_ROLE`) dan fungsi datar tanpa abstraksi berlapis:
+1. **`derive_po_idempotency_key(draft_id: uuid.UUID, override_key: uuid.UUID | None = None) -> uuid.UUID`:**
+   - Jika `override_key is not None`, kembalikan `override_key`; selain itu kembalikan `uuid.uuid5(uuid.NAMESPACE_URL, f"derwigo:po:{draft_id}")`.
+2. **`issue_transfer_ticket_for_draft(db: Session, draft: HitlQueue) -> TransferTicket`:**
+   - Guard defensif kolom `nullable` (cadangan bila dipanggil langsung): jika `draft.source_branch_id is None` atau `draft.locked_batch_id is None` → lempar `ApiError(409, "INVALID_HITL_DRAFT_STATE", ...)`.
+   - Kuantisasi `transfer_qty = draft.proposed_transfer_qty.quantize(TWO_DECIMAL_PLACES, rounding=ROUND_HALF_UP)`.
+   - Jalankan Conditional Atomic `UPDATE` dengan opsi seragam **`execution_options(synchronize_session=False)`**:
+     `update(Batch).where(Batch.batch_id == draft.locked_batch_id, Batch.branch_id == draft.source_branch_id, Batch.ingredient_id == draft.ingredient_id, Batch.remaining_qty >= transfer_qty).values(remaining_qty=Batch.remaining_qty - transfer_qty).execution_options(synchronize_session=False)`.
+   - Jika `(result.rowcount or 0) != 1`: periksa `batch = db.get(Batch, draft.locked_batch_id)` untuk pesan error spesifik (batch tak ada / cabang-bahan tidak cocok / `remaining_qty` kurang dari `transfer_qty`) lalu lempar `ApiError(409, "INSUFFICIENT_DONOR_BATCH_STOCK", ..., detail={...})`.
+   - Buat `ticket = TransferTicket(source_branch_id=draft.source_branch_id, target_branch_id=draft.target_branch_id, locked_batch_id=draft.locked_batch_id, ingredient_id=draft.ingredient_id, qty=transfer_qty, status=TRANSFER_STATUS_IN_TRANSIT)`, panggil `db.add(ticket)` dan `db.flush()` (tanpa `commit` sendiri agar atomik bersama `/approve`), lalu kembalikan `ticket`.
+3. **Helper *Fingerprint* & Audit Duplikat:**
+   - `_assert_po_fingerprint_matches(existing: PurchaseOrder, payload: MockSupplierPoRequest, normalized_qty: Decimal) -> None`: bandingkan `supplier_id`, `target_branch_id`, `ingredient_id`, dan `existing.qty.quantize(TWO_DECIMAL_PLACES) == normalized_qty`. Jika ada yang berbeda → lempar `ApiError(409, "IDEMPOTENCY_KEY_PAYLOAD_MISMATCH", ..., detail={"idempotency_key": str(payload.idempotency_key), "existing_po_id": str(existing.po_id)})`.
+   - `_handle_duplicate_po(db: Session, existing: PurchaseOrder, payload: MockSupplierPoRequest, normalized_qty: Decimal) -> tuple[PurchaseOrder, bool]`: panggil `_assert_po_fingerprint_matches(...)`, set `existing.duplicate_prevented = True`, sisipkan 1 `AuditLog(event_type=PO_DUPLICATE_EVENT_TYPE, actor_role=SYSTEM_ACTOR_ROLE, summary=..., idempotency_key=existing.idempotency_key, manual_override=False, metadata_json={...})`, jalankan `db.flush()` saja (tanpa `commit`), lalu kembalikan `(existing, True)`.
+4. **`dispatch_mock_supplier_po(db: Session, payload: MockSupplierPoRequest, *, commit: bool = True) -> tuple[PurchaseOrder, bool]`:**
+   - Bungkus helper internal `_dispatch_mock_supplier_po_core(db, payload) -> tuple[PurchaseOrder, bool]` dengan manajemen transaksi tunggal: saat `commit=True`, jalankan di dalam **1 blok `try` menyeluruh** (mencakup Langkah A–D + `db.commit(); db.refresh(po)`) dengan urutan tangkap eksplisit: `except ApiError:` (`db.rollback(); raise`) → `except IntegrityError:` (`db.rollback(); raise`, agar non-idempotency `IntegrityError` tetap menuju `409 INTEGRITY_CONFLICT`) → `except SQLAlchemyError as exc:` (`db.rollback(); raise ApiError(503, "DATABASE_UNAVAILABLE", ...) from exc`). Saat `commit=False`, panggil `_dispatch_mock_supplier_po_core()` langsung agar transaksi & error dikelola secara atomik oleh `approve_hitl_draft()`.
+   - Isi `_dispatch_mock_supplier_po_core(db, payload)`:
+     - Normalisasi `normalized_qty = payload.qty.quantize(TWO_DECIMAL_PLACES, rounding=ROUND_HALF_UP)`.
+     - Langkah A (*Pre-Lookup*): cari `existing = db.scalar(select(PurchaseOrder).where(PurchaseOrder.idempotency_key == payload.idempotency_key))`. Jika ditemukan → kembalikan `_handle_duplicate_po(db, existing, payload, normalized_qty)`.
+     - Langkah B (Validasi Master `404` & Kecocokan Bahan Pemasok `409`): pastikan `Supplier`, `Branch`, dan `Ingredient` ada di DB (`SUPPLIER_NOT_FOUND` / `BRANCH_NOT_FOUND` / `INGREDIENT_NOT_FOUND`); lalu cek bila `supplier.ingredient_id is not None and supplier.ingredient_id != ingredient.id` → lempar `ApiError(409, "SUPPLIER_INGREDIENT_MISMATCH", ...)`.
+     - Langkah C (Penentuan `total_cost_idr` — `Opsi 1`): jika `payload.total_cost_idr is not None`, kuantisasi ke 2 desimal; jika `None`, hitung `effective_price = compute_effective_unit_price(supplier, ingredient) or Decimal("0.00")` lalu `(effective_price * normalized_qty).quantize(TWO_DECIMAL_PLACES, rounding=ROUND_HALF_UP)`.
+     - Langkah D (Insert dilindungi Savepoint `begin_nested()`): bungkus `db.add(po)` + `db.flush()` di dalam `with db.begin_nested():`. Jika terjadi `IntegrityError`, baca ulang `existing` berdasarkan `idempotency_key`; jika ketemu → kembalikan `_handle_duplicate_po(db, existing, payload, normalized_qty)`, jika `None` → *re-raise* `IntegrityError`. Kembalikan `(po, False)`.
+5. **`to_purchase_order_response(po: PurchaseOrder) -> PurchaseOrderResponse`:**
+   - Serialisasi DTO dengan `ensure_utc(po.created_at)`.
 
-### Langkah 3 — Lapisan Router FastAPI & Kontrak OpenAPI (`backend/app/routers/hitl.py`, `backend/app/main.py`, `docs/api/openapi.json`)
-1. **`backend/app/routers/hitl.py`:**
-   - Buat `router = APIRouter(prefix="/api/hitl", tags=["HITL Approval"])`.
-   - `GET /queue` (`operation_id="listHitlQueue"`, `response_model=list[HitlDraftResponse]`, query opsional `status: Annotated[OptionalHitlStatus, Query()] = None`, responses `422`/`503`).
-   - `GET /{draft_id}` (`operation_id="getHitlDraft"`, `response_model=HitlDraftResponse`, path `draft_id: uuid.UUID`, responses `404`/`422`/`503`).
-   - `POST /{draft_id}/approve` (`operation_id="approveHitlDraft"`, `response_model=HitlApproveResponse`, `dependencies=[Depends(require_demo_session)]`, path `draft_id: uuid.UUID`, responses `401`/`404`/`409`/`422`/`503`).
-2. **`backend/app/main.py`:**
-   - Impor `hitl` dari `backend.app.routers`, `require_demo_session` dari `backend.app.dependencies`, `DemoResetResponse` dari `backend.app.schemas`, dan `hitl_service` dari `backend.app.services`.
-   - Daftarkan endpoint *thin* `POST /api/demo/reset` (`tags=["Demo & Quota"]`, `operation_id="resetDemoSimulation"`, `response_model=DemoResetResponse`, `dependencies=[Depends(require_demo_session)]`, responses `401`/`409`/`503`) yang memanggil `hitl_service.execute_demo_reset(db)`.
-   - Tambahkan `app.include_router(hitl.router)` di bagian registrasi router.
-3. **Sinkronisasi OpenAPI:** Jalankan `backend/.venv/Scripts/python.exe scripts/export_openapi.py` untuk memperbarui dan memvalidasi [`docs/api/openapi.json`](docs/api/openapi.json).
+### Langkah 3 — Integrasi Atomik & *Thin Routers* (`hitl_service.py`, `routers/hitl.py`, `routers/mock_suppliers.py`, `openapi.json`)
+1. **`backend/app/services/hitl_service.py`:**
+   - Perbarui signature `approve_hitl_draft(db: Session, draft_id: uuid.UUID, idempotency_key: uuid.UUID | None = None) -> HitlApproveResponse`.
+   - Bungkus seluruh blok transaksi dengan urutan catch eksplisit: **`except ApiError: db.rollback(); raise`** → **`except IntegrityError: db.rollback(); raise`** → **`except SQLAlchemyError as exc: db.rollback(); raise ApiError(503, "DATABASE_UNAVAILABLE", ...) from exc`** (hapus `db.rollback()` duplikat pada cabang `rowcount != 1` karena sudah ditangani `except ApiError:`), sehingga kegagalan bisnis/DB di langkah mana pun **selalu me-rollback status `APPROVED` kembali ke `PENDING_APPROVAL`**.
+   - Tepat setelah Conditional Atomic `UPDATE` `PENDING_APPROVAL → APPROVED` berhasil (`rowcount == 1`), jalankan **guard terpusat `INVALID_HITL_DRAFT_STATE`** (sebelum menyentuh tabel `batches`): tolak `409 INVALID_HITL_DRAFT_STATE` bila (`proposed_transfer_qty > 0` namun `source_branch_id is None` atau `locked_batch_id is None`) atau (`proposed_po_qty > 0` namun `proposed_supplier_id is None`).
+   - Eksekusi hilir:
+     - Jika `draft.proposed_transfer_qty > Decimal("0.00")`: panggil `transfer_ticket = issue_transfer_ticket_for_draft(db, draft)`.
+     - Jika `draft.proposed_po_qty > Decimal("0.00")`: bangun `resolved_key = derive_po_idempotency_key(draft.draft_id, idempotency_key)`, lalu panggil `purchase_order, duplicate_prevented = dispatch_mock_supplier_po(db, MockSupplierPoRequest(...), commit=False)`.
+   - Tangkap variabel lokal **sebelum `db.commit()`** (`transfer_ticket_id`, `purchase_order_id`, `resolved_idempotency_key`) agar tidak memicu *expired lazy SELECT* pasca-commit.
+   - Perbarui `_build_approval_metadata()` menjadi 17 kunci (13 kunci `E1-S4a` + 4 kunci hilir JSON-safe: `transfer_ticket_id`, `purchase_order_id`, `idempotency_key` sebagai `str(...) if ... else None`, serta `duplicate_prevented: bool`) dan simpan `AuditLog.idempotency_key = resolved_idempotency_key`.
+   - Eksekusi tepat **1 `db.commit()` atomik** di akhir, `db.refresh(audit_log)`, dan kembalikan `HitlApproveResponse` dengan `transfer_ticket_id`, `purchase_order_id`, `idempotency_key`, `duplicate_prevented`, serta `message` dinamis yang akurat.
+2. **`backend/app/routers/hitl.py`:**
+   - Tambahkan parameter opsional `idempotency_key: Annotated[uuid.UUID | None, Header(alias="Idempotency-Key")] = None` pada `approve_hitl_draft_endpoint()` dan teruskan ke `hitl_service.approve_hitl_draft(...)`.
+3. **`backend/app/routers/mock_suppliers.py`:**
+   - Tambahkan `POST /api/mock-suppliers/webhook/po` (`operation_id="receiveMockSupplierPoWebhook"`, `status_code=201`, `response_model=PurchaseOrderResponse`, `dependencies=[Depends(require_demo_session)]`, `responses={200: {"model": PurchaseOrderResponse}, 401/404/409/422/503: {"model": ErrorResponse}}`).
+   - Panggil `po, is_duplicate = execution_service.dispatch_mock_supplier_po(db=db, payload=payload, commit=True)`. Jika `is_duplicate` bernilai `True`, set `response.status_code = 200`. Kembalikan `execution_service.to_purchase_order_response(po)`.
+4. **Ekspor Kontrak OpenAPI:** Jalankan `backend/.venv/bin/python scripts/export_openapi.py` untuk memperbarui & memvalidasi `docs/api/openapi.json`.
 
-### Langkah 4 — Lapisan Tes Otomatis `pytest` (`backend/tests/test_hitl_and_reset_api.py`)
-Tulis tes komprehensif (`T2`) yang mencakup seluruh *Acceptance Criteria*, 3 *Business Invariants*, dan 4 keputusan arsitektur (dengan teardown pembersihan `clear_agent_runs()` agar 100% terisolasi):
-1. **Baca Antrean & Detail HITL (`GET /api/hitl/queue`, `GET /api/hitl/{draft_id}`):**
-   - Publik tanpa `X-Demo-Session` mengembalikan `200 OK` (mode *read-only preview*, `RULE-02`).
-   - Urutan `created_at DESC, draft_id DESC`, seluruh 5 field nama master terisi akurat (termasuk kasus `source_branch_id=None` / `proposed_supplier_id=None` mengembalikan `None` tanpa error).
-   - Filter `?status=PENDING_APPROVAL` dan `?status=APPROVED` menyaring akurat; `?status=` (string kosong) ternormalisasi ke `None` dan mengembalikan `200 OK` semua draf; `?status=INVALID_STATUS` mengembalikan `422 VALIDATION_ERROR`.
-   - `draft_id` bukan UUID mengembalikan `422 VALIDATION_ERROR`; UUID valid yang tidak ada di DB mengembalikan `404 HITL_DRAFT_NOT_FOUND`.
-2. ***Approve* Dasar Atomik + `AuditLog` (`POST /api/hitl/{draft_id}/approve`):**
-   - Tanpa `X-Demo-Session` atau token palsu → `401 DEMO_SESSION_REQUIRED`, status draf tetap `PENDING_APPROVAL`, `0` baris `AuditLog`.
-   - Dengan sesi demo aktif → `200 OK`, `draft.status == "APPROVED"`, `transfer_ticket_id is None`, `purchase_order_id is None`, dan tepat **1 baris `AuditLog`** tersimpan dengan `event_type == "HITL_APPROVED"`, `actor_role == "MANAGER"`, `manual_override is False`, `snapshot_timestamp` cocok dengan draf, serta `metadata_json` memuat 13 kunci forensik lengkap.
-   - Pemanggilan ulang pada draf `APPROVED` (dan juga pada draf berstatus `REJECTED` / `MANUAL_OVERRIDE`) → `409 HITL_DRAFT_ALREADY_PROCESSED`, jumlah baris `AuditLog` tetap `1` (0 duplikasi).
-   - `draft_id` tidak ada → `404 HITL_DRAFT_NOT_FOUND`; bukan UUID → `422 VALIDATION_ERROR`.
-3. **Reset Data Simulasi Penuh (`POST /api/demo/reset`):**
-   - Tanpa `X-Demo-Session` → `401 DEMO_SESSION_REQUIRED` dengan 0 perubahan DB.
-   - Setelah menambah data kustom (cabang/bahan/pemasok baru, memodifikasi nama `CBG-A`, mencatat `SalesLog`, membuat draf `HitlQueue` + `Approve` → `AuditLog`, menyisipkan `TransferTicket` & `PurchaseOrder`, serta mendaftarkan `RunRecord` `INTERRUPTED_HITL` di `_AGENT_RUNS`):
-     - `POST /api/demo/reset` mengembalikan `200 OK` dengan `counts` tepat `{branches: 3, ingredients: 6, suppliers: 3, batches: 9, sales_logs: 5, hitl_queue: 0, transfer_tickets: 0, purchase_orders: 0, audit_logs: 0}`.
-     - Nama `CBG-A` kembali menjadi `"Dapur Pusat Kemang"`, seluruh entitas kustom hilang, `get_agent_run(...)` mengembalikan `None` (`clear_agent_runs()` berjalan), dan `GET /api/demo/status` dengan token pemanggil tetap `session_active == True` (termasuk memverifikasi counter kuota di `_ACTIVE_SESSIONS` tidak ter-reset ke `0`).
-   - Saat ada `RunRecord` berstatus `"RUNNING"` di `_AGENT_RUNS` → `POST /api/demo/reset` ditolak `409 AGENT_RUN_IN_PROGRESS` tanpa menghapus data DB maupun `_AGENT_RUNS`.
-4. **Sanitasi Error Database (`503 DATABASE_UNAVAILABLE`):**
-   - Menggunakan stub lokal `FailingRollbackSessionStub` yang melempar `OperationalError` berisi kredensial palsu (`secret_password_123@ep-demo.neon.tech`):
-     - Seluruh 4 endpoint (`GET /api/hitl/queue`, `GET /api/hitl/{draft_id}`, `POST /api/hitl/{draft_id}/approve`, dan `POST /api/demo/reset`) mengembalikan `503 DATABASE_UNAVAILABLE`.
-     - Respons JSON tidak mengandung `"secret_password_123"` maupun `"neon.tech"`.
-     - Pada `POST /api/hitl/{draft_id}/approve` dan `POST /api/demo/reset` yang gagal DB, `stub.rolled_back is True` **dan** khusus reset, `RunRecord` yang ada di `_AGENT_RUNS` **tidak terhapus** (`clear_agent_runs()` tidak terpanggil).
-5. **Uji `seed_baseline(commit=False)` & `reset_simulation_data()` Langsung:**
-   - Memastikan kompatibilitas penuh pemanggilan `seed_baseline(session)` lama (default `commit=True`) dan `seed_baseline(session, commit=False)`.
+### Langkah 4 — Lapisan Tes Backend (`backend/tests/test_downstream_execution_api.py`, `backend/tests/test_hitl_and_reset_api.py`)
+1. **Suite Baru `backend/tests/test_downstream_execution_api.py` (T2 — Logika Bisnis Kritikal):**
+   - `test_approve_draft_with_transfer_and_po_executes_atomically`: cek `200`, `transfer_ticket_id` & `purchase_order_id` & `idempotency_key` non-null, `Batch.remaining_qty` berkurang tepat `14.00 → 6.50`, `TransferTicket(status="IN_TRANSIT", locked_batch_id="BATCH-B-SLM-01")`, `PurchaseOrder(status="SENT_TO_MOCK_WEBHOOK", duplicate_prevented=False)`, dan tepat 1 `AuditLog` (`HITL_APPROVED`, `idempotency_key` cocok, 17 kunci `metadata_json`).
+   - `test_approve_draft_transfer_only_and_po_only`: cek kombinasi parsial (Transfer saja → `purchase_order_id=None`, `idempotency_key=None`; PO saja → `transfer_ticket_id=None`, stok `batches` utuh).
+   - `test_approve_insufficient_donor_stock_rolls_back_completely`: kurangi stok `BATCH-B-SLM-01` hingga `< proposed_transfer_qty` → `409 INSUFFICIENT_DONOR_BATCH_STOCK`, draf tetap `PENDING_APPROVAL`, 0 `TransferTicket`, 0 `PurchaseOrder`, 0 `AuditLog`.
+   - `test_approve_invalid_nullable_draft_state_rolls_back`: draf dengan `proposed_transfer_qty > 0` & `locked_batch_id=None` (dan `proposed_po_qty > 0` & `proposed_supplier_id=None`) → `409 INVALID_HITL_DRAFT_STATE` + rollback penuh.
+   - `test_approve_with_custom_idempotency_key_header_replay_and_mismatch`: header `Idempotency-Key` valid dipakai; jika sudah ada dengan payload identik → `200` reuse PO lama (`duplicate_prevented=True`, 2 `AuditLog`: `PO_DUPLICATE_PREVENTED` + `HITL_APPROVED`); jika payload berbeda → `409 IDEMPOTENCY_KEY_PAYLOAD_MISMATCH` + rollback penuh (stok donor utuh, draf tetap `PENDING_APPROVAL`); jika header bukan UUID → `422`.
+   - `test_mock_webhook_po_first_call_201_and_idempotent_replay_200`: kirim perdana tanpa `total_cost_idr` → `201 Created`, `total_cost_idr` dihitung otomatis dari katalog resmi, `duplicate_prevented=False`; kirim ulang dengan UUID & isi inti sama → `200 OK`, `po_id` identik, `duplicate_prevented=True`, tetap tepat 1 baris `purchase_orders`, +1 `AuditLog` (`PO_DUPLICATE_PREVENTED`).
+   - `test_mock_webhook_po_payload_mismatch_returns_409`: kirim ulang UUID sama dengan `qty`/`supplier_id`/`ingredient_id` berbeda → `409 IDEMPOTENCY_KEY_PAYLOAD_MISMATCH`, PO asli tidak berubah.
+   - `test_mock_webhook_po_savepoint_recovers_from_concurrent_integrity_error`: simulasikan `IntegrityError` saat `flush()` di dalam `begin_nested()` ketika baris PO dengan `idempotency_key` sama sudah tersimpan → pulih mulus mengembalikan replay `200`/`duplicate_prevented=True` (bukan `409 INTEGRITY_CONFLICT` atau `503`).
+   - `test_mock_webhook_po_auth_401_not_found_404_validation_422_and_db_503`: verifikasi guard `401 DEMO_SESSION_REQUIRED`, `404` (`SUPPLIER_NOT_FOUND`/`BRANCH_NOT_FOUND`/`INGREDIENT_NOT_FOUND`), `409 SUPPLIER_INGREDIENT_MISMATCH` untuk pemasok khusus bahan lain, `422 VALIDATION_ERROR` (UUID buruk / `qty <= 0` / `total_cost_idr < 0`), dan `503 DATABASE_UNAVAILABLE` ter-sanitasi dengan `rollback()` sejak kueri pertama.
+2. **Penyelarasan `backend/tests/test_hitl_and_reset_api.py`:**
+   - Perbarui assertion `test_approve_hitl_draft_atomic_updates_status_and_creates_forensic_audit_log` agar memverifikasi `transfer_ticket_id` & `purchase_order_id` non-null, `audit.idempotency_key` terisi, `BATCH-B-SLM-01` berkurang `14.00 → 6.50`, dan 17 kunci `metadata_json`.
 
 ---
 
-## 6. Checklist Verifikasi Akhir (DoD)
-- [ ] **Tier 1 (Linter):** `ruff check backend` lulus `0` error & `0` warning.
-- [ ] **Tier 2 (Automated Tests):** Seluruh tes `pytest backend/tests/` lulus 100% (0 regresi pada tes eksisting + seluruh tes baru di `test_hitl_and_reset_api.py` hijau).
-- [ ] **Tier 3 (Compile & OpenAPI Sanity):** `python -m compileall backend/app` Exit Code `0` dan `python scripts/export_openapi.py --validate` lulus dengan 4 operasi baru tercatat di `docs/api/openapi.json`.
-- [ ] **Tier 4 (Visual Gate):** *BYPASS (Pure Backend — Zero UI Footprint)*.
-- [ ] **Hygiene & Scope Guard:** 0 perubahan pada `frontend/`, `backend/migrations/`, `backend/app/models.py`, dan `backend/tests/conftest.py`; 0 kredensial/secret di `git diff`.
+## 6. Matriks Verifikasi & Kriteria Kelayakan (*Four-Tier Quality Gate*)
+- **Tier 1 (Lint & Static AST):** `backend/.venv/bin/ruff check backend` → 0 error, 0 warning.
+- **Tier 2 (Automated Tests):** `backend/.venv/bin/pytest backend/tests` → 100% lulus (seluruh suite baru + seluruh suite regresi lama).
+- **Tier 3 (Compile & OpenAPI Sanity):** `backend/.venv/bin/python -m compileall backend/app` (exit code 0) + `backend/.venv/bin/python scripts/export_openapi.py --validate` (`[OK]` memuat `POST /api/mock-suppliers/webhook/po` & field baru `HitlApproveResponse`).
+- **Tier 4 (Visual Regression):** **BYPASS** (*Pure Backend — Zero UI Footprint*).

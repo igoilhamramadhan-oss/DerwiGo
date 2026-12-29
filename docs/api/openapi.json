@@ -1565,6 +1565,115 @@
         }
       }
     },
+    "/api/mock-suppliers/webhook/po": {
+      "post": {
+        "tags": [
+          "Mock Supplier Webhook"
+        ],
+        "summary": "Terima Purchase Order idempoten (UUID anti-ganda) ke Mock Webhook pemasok (FR-09, RULE-10)",
+        "operationId": "receiveMockSupplierPoWebhook",
+        "parameters": [
+          {
+            "name": "X-Demo-Session",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Demo-Session"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MockSupplierPoRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PurchaseOrderResponse"
+                }
+              }
+            }
+          },
+          "200": {
+            "description": "Idempotent replay: mengembalikan PO asli dengan duplicate_prevented=true",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PurchaseOrderResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        }
+      }
+    },
     "/api/hitl/queue": {
       "get": {
         "tags": [
@@ -1703,7 +1812,7 @@
         "tags": [
           "HITL Approval"
         ],
-        "summary": "Sahkan draf HITL PENDING_APPROVAL menjadi APPROVED + catat AuditLog atomik (FR-07)",
+        "summary": "Sahkan draf HITL PENDING_APPROVAL + terbitkan tiket IN_TRANSIT & PO idempoten (FR-07, FR-09)",
         "operationId": "approveHitlDraft",
         "parameters": [
           {
@@ -1714,6 +1823,23 @@
               "type": "string",
               "format": "uuid",
               "title": "Draft Id"
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "format": "uuid"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Idempotency-Key"
             }
           },
           {
@@ -2146,6 +2272,23 @@
               }
             ],
             "title": "Purchase Order Id"
+          },
+          "idempotency_key": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Idempotency Key"
+          },
+          "duplicate_prevented": {
+            "type": "boolean",
+            "title": "Duplicate Prevented",
+            "default": false
           }
         },
         "type": "object",
@@ -2546,6 +2689,132 @@
           "message"
         ],
         "title": "MessageResponse"
+      },
+      "MockSupplierPoRequest": {
+        "properties": {
+          "idempotency_key": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Idempotency Key"
+          },
+          "supplier_id": {
+            "type": "string",
+            "maxLength": 64,
+            "minLength": 1,
+            "title": "Supplier Id"
+          },
+          "target_branch_id": {
+            "type": "string",
+            "maxLength": 64,
+            "minLength": 1,
+            "title": "Target Branch Id"
+          },
+          "ingredient_id": {
+            "type": "string",
+            "maxLength": 64,
+            "minLength": 1,
+            "title": "Ingredient Id"
+          },
+          "qty": {
+            "anyOf": [
+              {
+                "type": "number",
+                "maximum": 99999999.99,
+                "minimum": 0.01
+              },
+              {
+                "type": "string"
+              }
+            ],
+            "title": "Qty"
+          },
+          "total_cost_idr": {
+            "anyOf": [
+              {
+                "type": "number",
+                "maximum": 9999999999.99,
+                "minimum": 0.0
+              },
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Total Cost Idr"
+          }
+        },
+        "type": "object",
+        "required": [
+          "idempotency_key",
+          "supplier_id",
+          "target_branch_id",
+          "ingredient_id",
+          "qty"
+        ],
+        "title": "MockSupplierPoRequest"
+      },
+      "PurchaseOrderResponse": {
+        "properties": {
+          "po_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Po Id"
+          },
+          "supplier_id": {
+            "type": "string",
+            "title": "Supplier Id"
+          },
+          "target_branch_id": {
+            "type": "string",
+            "title": "Target Branch Id"
+          },
+          "ingredient_id": {
+            "type": "string",
+            "title": "Ingredient Id"
+          },
+          "qty": {
+            "type": "number",
+            "title": "Qty"
+          },
+          "total_cost_idr": {
+            "type": "number",
+            "title": "Total Cost Idr"
+          },
+          "idempotency_key": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Idempotency Key"
+          },
+          "duplicate_prevented": {
+            "type": "boolean",
+            "title": "Duplicate Prevented"
+          },
+          "status": {
+            "type": "string",
+            "title": "Status"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Created At"
+          }
+        },
+        "type": "object",
+        "required": [
+          "po_id",
+          "supplier_id",
+          "target_branch_id",
+          "ingredient_id",
+          "qty",
+          "total_cost_idr",
+          "idempotency_key",
+          "duplicate_prevented",
+          "status",
+          "created_at"
+        ],
+        "title": "PurchaseOrderResponse"
       },
       "ResetCounts": {
         "properties": {

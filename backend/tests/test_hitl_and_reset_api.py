@@ -313,16 +313,21 @@ def test_approve_hitl_draft_atomic_updates_status_and_creates_forensic_audit_log
     assert "PENDING_APPROVAL" not in body["draft"]["badges"]
     assert "EXPIRING_SOON" in body["draft"]["badges"]
     assert body["draft"]["target_branch_name"] == "Dapur Pusat Kemang"
-    assert body["transfer_ticket_id"] is None
-    assert body["purchase_order_id"] is None
+    assert body["transfer_ticket_id"] is not None
+    assert body["purchase_order_id"] is not None
+    expected_idem_key = uuid.uuid5(uuid.NAMESPACE_URL, f"derwigo:po:{draft.draft_id}")
+    assert body["idempotency_key"] == str(expected_idem_key)
+    assert body["duplicate_prevented"] is False
     assert isinstance(body["message"], str) and body["message"].strip()
     audit_id = uuid.UUID(body["audit_log_id"])
 
-    # Verifikasi DB atomik: status APPROVED + tepat 1 AuditLog lengkap 13 kunci metadata_json
+    # Verifikasi DB atomik: APPROVED + potong stok donor + TransferTicket + PO + AuditLog 17 kunci
     isolated_db_session.expire_all()
     db_draft = isolated_db_session.get(HitlQueue, draft.draft_id)
     assert db_draft is not None and db_draft.status == "APPROVED"
     assert "PENDING_APPROVAL" not in (db_draft.badges or [])
+    donor_batch = isolated_db_session.get(Batch, "BATCH-B-SLM-01")
+    assert donor_batch is not None and donor_batch.remaining_qty == Decimal("6.50")
 
     audit_rows = list(isolated_db_session.scalars(select(AuditLog)).all())
     assert len(audit_rows) == 1
@@ -331,7 +336,7 @@ def test_approve_hitl_draft_atomic_updates_status_and_creates_forensic_audit_log
     assert audit.event_type == "HITL_APPROVED"
     assert audit.actor_role == "MANAGER"
     assert audit.manual_override is False
-    assert audit.idempotency_key is None
+    assert audit.idempotency_key == expected_idem_key
     assert audit.reject_reason is None
     assert audit.snapshot_timestamp is not None
     # Normalisasi naive vs UTC untuk perbandingan lintas SQLite & Neon
@@ -358,6 +363,10 @@ def test_approve_hitl_draft_atomic_updates_status_and_creates_forensic_audit_log
         "estimated_po_cost_idr",
         "saved_waste_value_idr",
         "waste_risk_warning",
+        "transfer_ticket_id",
+        "purchase_order_id",
+        "idempotency_key",
+        "duplicate_prevented",
     }
     assert set(meta.keys()) == expected_keys
     assert meta["draft_id"] == str(draft.draft_id)
@@ -373,6 +382,10 @@ def test_approve_hitl_draft_atomic_updates_status_and_creates_forensic_audit_log
     assert meta["estimated_po_cost_idr"] == 1091500.0
     assert meta["saved_waste_value_idr"] == 1387500.0
     assert meta["waste_risk_warning"] is True
+    assert meta["transfer_ticket_id"] == body["transfer_ticket_id"]
+    assert meta["purchase_order_id"] == body["purchase_order_id"]
+    assert meta["idempotency_key"] == str(expected_idem_key)
+    assert meta["duplicate_prevented"] is False
 
 
 def test_approve_hitl_draft_rejects_duplicate_and_non_pending_with_409_and_zero_extra_audit(

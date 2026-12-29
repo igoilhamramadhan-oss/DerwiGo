@@ -226,6 +226,20 @@ def record_manual_sale(db: Session, payload: SalesLogCreate) -> SalesLogResponse
     )
 
 
+def compute_effective_unit_price(
+    supplier: Supplier,
+    ingredient: Ingredient | None,
+) -> Decimal | None:
+    """Compute effective supplier unit price in IDR (2-decimal Decimal)."""
+    if supplier.unit_price_idr > Decimal("0.00"):
+        return supplier.unit_price_idr.quantize(TWO_DECIMAL_PLACES, rounding=ROUND_HALF_UP)
+    if ingredient is not None:
+        return (ingredient.unit_cost_idr * supplier.price_multiplier).quantize(
+            TWO_DECIMAL_PLACES, rounding=ROUND_HALF_UP
+        )
+    return None
+
+
 def get_mock_supplier_catalog(
     db: Session,
     ingredient_id: str | None = None,
@@ -266,17 +280,7 @@ def get_mock_supplier_catalog(
         else:
             resolved_ingredient = None
 
-        effective_price: Decimal | None
-        if supplier.unit_price_idr > Decimal("0.00"):
-            effective_price = supplier.unit_price_idr.quantize(
-                TWO_DECIMAL_PLACES, rounding=ROUND_HALF_UP
-            )
-        elif resolved_ingredient is not None:
-            effective_price = (
-                resolved_ingredient.unit_cost_idr * supplier.price_multiplier
-            ).quantize(TWO_DECIMAL_PLACES, rounding=ROUND_HALF_UP)
-        else:
-            effective_price = None
+        effective_price = compute_effective_unit_price(supplier, resolved_ingredient)
 
         catalog_items.append(
             SupplierCatalogItem(

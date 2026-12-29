@@ -110,6 +110,157 @@
         }
       }
     },
+    "/api/agent/what-if": {
+      "post": {
+        "tags": [
+          "AI Agent & SSE"
+        ],
+        "summary": "Picu skenario What-If Simulator untuk memulai 5 tool deterministik agen (FR-05, FR-06)",
+        "description": "Validate demo session & targets, then register a lazy SSE agent run.",
+        "operationId": "triggerWhatIfSimulation",
+        "parameters": [
+          {
+            "name": "X-Demo-Session",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Demo-Session"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WhatIfRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "202": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentRunStartResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/agent/runs/{run_id}/stream": {
+      "get": {
+        "tags": [
+          "AI Agent & SSE"
+        ],
+        "summary": "Aliran real-time Server-Sent Events (SSE) untuk Agent Thought Trace (5 Tool Calling)",
+        "description": "Stream deterministic 5-tool AgentTraceEvents (or replay buffered events safely).",
+        "operationId": "streamAgentThoughtTrace",
+        "parameters": [
+          {
+            "name": "run_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Run Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/branches": {
       "get": {
         "tags": [
@@ -699,6 +850,24 @@
         ],
         "summary": "Daftar pemasok simulasi (Mock API) beserta harga, MOQ, dan lead time (FR-14)",
         "operationId": "listSuppliers",
+        "parameters": [
+          {
+            "name": "ingredient_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Ingredient Id"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "description": "Successful Response",
@@ -710,6 +879,36 @@
                     "$ref": "#/components/schemas/SupplierResponse"
                   },
                   "title": "Response Listsuppliers"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
                 }
               }
             }
@@ -1289,6 +1488,41 @@
   },
   "components": {
     "schemas": {
+      "AgentRunStartResponse": {
+        "properties": {
+          "run_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Run Id"
+          },
+          "stream_url": {
+            "type": "string",
+            "title": "Stream Url"
+          },
+          "mode": {
+            "type": "string",
+            "enum": [
+              "LIVE_GEMINI",
+              "REPLAY_MODE"
+            ],
+            "title": "Mode"
+          },
+          "checkpoint_step": {
+            "type": "integer",
+            "maximum": 5.0,
+            "minimum": 0.0,
+            "title": "Checkpoint Step",
+            "default": 0
+          }
+        },
+        "type": "object",
+        "required": [
+          "run_id",
+          "stream_url",
+          "mode"
+        ],
+        "title": "AgentRunStartResponse"
+      },
       "BranchCreate": {
         "properties": {
           "code": {
@@ -2182,6 +2416,70 @@
           "type"
         ],
         "title": "ValidationError"
+      },
+      "WhatIfRequest": {
+        "properties": {
+          "scenario_code": {
+            "type": "string",
+            "enum": [
+              "DEMAND_SPIKE_DELAY",
+              "EXPIRY_SURPLUS_RESCUE",
+              "MOQ_WASTE_TRAP",
+              "CUSTOM"
+            ],
+            "title": "Scenario Code"
+          },
+          "target_branch_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Target Branch Id"
+          },
+          "target_ingredient_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Target Ingredient Id"
+          },
+          "demand_multiplier": {
+            "anyOf": [
+              {
+                "type": "number",
+                "minimum": 1.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Demand Multiplier"
+          },
+          "reject_feedback": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reject Feedback"
+          }
+        },
+        "type": "object",
+        "required": [
+          "scenario_code"
+        ],
+        "title": "WhatIfRequest"
       }
     }
   }

@@ -37,6 +37,7 @@ from backend.app.services.inventory_service import (
     compute_hours_to_expiry,
     ensure_utc,
 )
+from backend.app.tools import calculate_effective_unit_price
 
 MAX_SLUG_LENGTH = 64
 
@@ -540,13 +541,21 @@ def delete_ingredient(db: Session, ingredient_id: str) -> MessageResponse:
 # ---------------------------------------------------------------------------
 
 
-def _to_supplier_response(supplier: Supplier) -> SupplierResponse:
+def _to_supplier_response(
+    supplier: Supplier,
+    *,
+    effective_unit_price: Decimal | None = None,
+) -> SupplierResponse:
     return SupplierResponse(
         id=supplier.id,
         name=supplier.name,
         tier=supplier.tier,  # type: ignore[arg-type]
         ingredient_id=supplier.ingredient_id,
-        unit_price_idr=supplier.unit_price_idr,
+        unit_price_idr=(
+            effective_unit_price
+            if effective_unit_price is not None
+            else supplier.unit_price_idr
+        ),
         price_multiplier=supplier.price_multiplier,
         moq_qty=supplier.moq_qty,
         lead_time_hours=supplier.lead_time_hours,
@@ -555,11 +564,49 @@ def _to_supplier_response(supplier: Supplier) -> SupplierResponse:
     )
 
 
-def list_suppliers(db: Session) -> list[SupplierResponse]:
-    rows = list(
-        db.scalars(select(Supplier).order_by(Supplier.lead_time_hours.asc(), Supplier.id.asc())).all()
-    )
-    return [_to_supplier_response(row) for row in rows]
+def list_suppliers(
+    db: Session,
+    *,
+    ingredient_id: str | None = None,
+) -> list[SupplierResponse]:
+    try:
+        ingredient: Ingredient | None = None
+        if ingredient_id:
+            ingredient = db.get(Ingredient, ingredient_id)
+            if ingredient is None:
+                raise ApiError(
+                    status_code=404,
+                    code="INGREDIENT_NOT_FOUND",
+                    message=f"Bahan baku '{ingredient_id}' tidak ditemukan.",
+                )
+
+        query = select(Supplier).order_by(
+            Supplier.lead_time_hours.asc(), Supplier.id.asc()
+        )
+        if ingredient_id:
+            query = query.where(
+                (Supplier.ingredient_id == ingredient_id)
+                | (Supplier.ingredient_id.is_(None))
+            )
+        rows = list(db.scalars(query).all())
+    except SQLAlchemyError as exc:
+        raise ApiError(
+            status_code=503,
+            code="DATABASE_UNAVAILABLE",
+            message="Katalog pemasok sementara tidak dapat dimuat dari database.",
+        ) from exc
+
+    return [
+        _to_supplier_response(
+            row,
+            effective_unit_price=(
+                calculate_effective_unit_price(row, ingredient)
+                if ingredient is not None
+                else None
+            ),
+        )
+        for row in rows
+    ]
 
 
 def create_supplier(db: Session, payload: SupplierCreate) -> SupplierResponse:

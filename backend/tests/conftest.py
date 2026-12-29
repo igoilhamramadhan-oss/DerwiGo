@@ -1,4 +1,4 @@
-"""Shared pytest fixtures for DerwiGo backend tests (Issue #1 / E1-S1a)."""
+"""Shared pytest fixtures for DerwiGo backend tests (Issue #1, #6, & #8)."""
 
 from __future__ import annotations
 
@@ -7,6 +7,27 @@ from collections.abc import Generator
 from typing import Any
 
 import pytest
+from sqlalchemy.dialects.postgresql import JSONB
+from sqlalchemy.dialects.postgresql import UUID as PGUUID
+from sqlalchemy.ext.compiler import compiles
+from sqlalchemy.sql.elements import TextClause
+
+
+# Test-only SQLite compiler hooks registered once at module import so isolated
+# in-memory unit tests can execute real SQLAlchemy queries over Postgres ORM models.
+@compiles(JSONB, "sqlite")
+def _compile_jsonb_sqlite(type_: Any, compiler: Any, **kw: Any) -> str:
+    return "JSON"
+
+
+@compiles(PGUUID, "sqlite")
+def _compile_uuid_sqlite(type_: Any, compiler: Any, **kw: Any) -> str:
+    return "CHAR(36)"
+
+
+@compiles(TextClause, "sqlite")
+def _compile_text_clause_sqlite(element: Any, compiler: Any, **kw: Any) -> str:
+    return element.text.replace("::jsonb", "")
 
 
 class HealthySessionStub:
@@ -14,6 +35,9 @@ class HealthySessionStub:
 
     def execute(self, statement: Any, *args: Any, **kwargs: Any) -> int:
         return 1
+
+    def get(self, *args: Any, **kwargs: Any) -> None:
+        return None
 
     def close(self) -> None:
         return None
@@ -32,6 +56,12 @@ class FailingSessionStub:
                 "password authentication failed for secret_password_123@ep-demo.neon.tech"
             ),
         )
+
+    def scalars(self, statement: Any, *args: Any, **kwargs: Any) -> None:
+        self.execute(statement, *args, **kwargs)
+
+    def get(self, *args: Any, **kwargs: Any) -> None:
+        self.execute("SELECT 1")
 
     def close(self) -> None:
         return None
@@ -65,22 +95,7 @@ def _create_sqlite_test_engine() -> Any:
     (atau masih berisi placeholder `TEST_HOST` dari `.env.example`).
     """
     from sqlalchemy import create_engine, event
-    from sqlalchemy.dialects.postgresql import JSONB, UUID
-    from sqlalchemy.ext.compiler import compiles
     from sqlalchemy.pool import StaticPool
-    from sqlalchemy.sql.elements import TextClause
-
-    @compiles(JSONB, "sqlite")
-    def _compile_jsonb_sqlite(type_: Any, compiler: Any, **kw: Any) -> str:
-        return "JSON"
-
-    @compiles(UUID, "sqlite")
-    def _compile_uuid_sqlite(type_: Any, compiler: Any, **kw: Any) -> str:
-        return "CHAR(36)"
-
-    @compiles(TextClause, "sqlite")
-    def _compile_text_clause_sqlite(element: Any, compiler: Any, **kw: Any) -> str:
-        return element.text.replace("::jsonb", "")
 
     engine = create_engine(
         "sqlite:///:memory:",
@@ -240,3 +255,32 @@ def api_client(isolated_db_session: Any) -> Generator[Any, None, None]:
             yield client
     finally:
         app.dependency_overrides.clear()
+
+
+@pytest.fixture()
+def seeded_session_factory() -> Generator[Any, None, None]:
+    """Provide an isolated in-memory SQLite sessionmaker seeded via seed_baseline()."""
+    from sqlalchemy.orm import sessionmaker
+
+    from backend.app import models  # noqa: F401 — ensure ORM models register on Base.metadata
+    from backend.app.database import Base
+    from backend.app.seed import seed_baseline
+
+    engine = _create_sqlite_test_engine()
+    Base.metadata.create_all(bind=engine)
+    TestingSessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
+
+    with TestingSessionLocal() as session:
+        seed_baseline(session)
+
+    try:
+        yield TestingSessionLocal
+    finally:
+        engine.dispose()
+
+
+@pytest.fixture()
+def seeded_db(seeded_session_factory: Any) -> Generator[Any, None, None]:
+    """Yield one isolated SQLAlchemy session pre-populated with baseline seed data."""
+    with seeded_session_factory() as session:
+        yield session

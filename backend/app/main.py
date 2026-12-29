@@ -8,22 +8,28 @@ from fastapi import Depends, FastAPI, Header, Request
 from fastapi.encoders import jsonable_encoder
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, StreamingResponse
 from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, sessionmaker
 
+from backend.app.agent import create_agent_run, get_agent_run, stream_agent_run
 from backend.app.config import get_settings
-from backend.app.database import get_db
+from backend.app.database import get_db, get_session_factory
 from backend.app.demo_session import activate_demo_session, get_demo_status
 from backend.app.dependencies import ApiError
+from backend.app.models import Branch, Ingredient
 from backend.app.routers import inventory, master_data, mock_suppliers
 from backend.app.schemas import (
+    AgentRunMode,
+    AgentRunStartResponse,
     DemoActivateResponse,
     DemoStatusResponse,
     ErrorResponse,
     HealthResponse,
+    WhatIfRequest,
 )
+from backend.app.tools import resolve_what_if_params
 
 settings = get_settings()
 
@@ -129,6 +135,125 @@ def get_demo_session_status(
 ) -> DemoStatusResponse:
     """Check whether the provided X-Demo-Session token is active."""
     return get_demo_status(x_demo_session)
+
+
+@app.post(
+    "/api/agent/what-if",
+    tags=["AI Agent & SSE"],
+    operation_id="triggerWhatIfSimulation",
+    status_code=202,
+    response_model=AgentRunStartResponse,
+    responses={
+        401: {"model": ErrorResponse},
+        404: {"model": ErrorResponse},
+        503: {"model": ErrorResponse},
+    },
+    summary="Picu skenario What-If Simulator untuk memulai 5 tool deterministik agen (FR-05, FR-06)",
+)
+def post_agent_what_if(
+    payload: WhatIfRequest,
+    db: Annotated[Session, Depends(get_db)],
+    x_demo_session: Annotated[str | None, Header(alias="X-Demo-Session")] = None,
+) -> AgentRunStartResponse | JSONResponse:
+    """Validate demo session & targets, then register a lazy SSE agent run."""
+    demo_status = get_demo_status(x_demo_session)
+    if not demo_status.session_active or not x_demo_session:
+        return JSONResponse(
+            status_code=401,
+            content=ErrorResponse(
+                code="UNAUTHORIZED_DEMO",
+                message=(
+                    "Sesi Demo 1-Klik belum aktif. Aktifkan sesi demo terlebih dahulu "
+                    "untuk menjalankan simulasi agen AI."
+                ),
+            ).model_dump(),
+        )
+
+    branch_id, ingredient_id, _, _ = resolve_what_if_params(payload)
+    try:
+        branch = db.get(Branch, branch_id)
+        if branch is None:
+            return JSONResponse(
+                status_code=404,
+                content=ErrorResponse(
+                    code="BRANCH_NOT_FOUND",
+                    message=f"Cabang target '{branch_id}' tidak ditemukan.",
+                ).model_dump(),
+            )
+        ingredient = db.get(Ingredient, ingredient_id)
+        if ingredient is None:
+            return JSONResponse(
+                status_code=404,
+                content=ErrorResponse(
+                    code="INGREDIENT_NOT_FOUND",
+                    message=f"Bahan baku target '{ingredient_id}' tidak ditemukan.",
+                ).model_dump(),
+            )
+    except SQLAlchemyError:
+        return JSONResponse(
+            status_code=503,
+            content=ErrorResponse(
+                code="DATABASE_UNAVAILABLE",
+                message="Gagal memverifikasi data cabang atau bahan baku di database.",
+            ).model_dump(),
+        )
+
+    active_settings = get_settings()
+    mode: AgentRunMode = (
+        "LIVE_GEMINI" if active_settings.gemini_api_key.strip() else "REPLAY_MODE"
+    )
+    run = create_agent_run(
+        session_token=x_demo_session,
+        request=payload,
+        mode=mode,
+    )
+    return AgentRunStartResponse(
+        run_id=run.run_id,
+        stream_url=f"/api/agent/runs/{run.run_id}/stream",
+        mode=run.mode,
+        checkpoint_step=run.checkpoint_step,
+    )
+
+
+@app.get(
+    "/api/agent/runs/{run_id}/stream",
+    tags=["AI Agent & SSE"],
+    operation_id="streamAgentThoughtTrace",
+    response_model=None,
+    responses={404: {"model": ErrorResponse}, 409: {"model": ErrorResponse}},
+    summary="Aliran real-time Server-Sent Events (SSE) untuk Agent Thought Trace (5 Tool Calling)",
+)
+def get_agent_run_stream(
+    run_id: str,
+    session_factory: Annotated[sessionmaker[Session], Depends(get_session_factory)],
+) -> StreamingResponse | JSONResponse:
+    """Stream deterministic 5-tool AgentTraceEvents (or replay buffered events safely)."""
+    run = get_agent_run(run_id)
+    if run is None:
+        return JSONResponse(
+            status_code=404,
+            content=ErrorResponse(
+                code="AGENT_RUN_NOT_FOUND",
+                message=f"Sesi eksekusi agen '{run_id}' tidak ditemukan.",
+            ).model_dump(),
+        )
+    if run.status == "RUNNING":
+        return JSONResponse(
+            status_code=409,
+            content=ErrorResponse(
+                code="AGENT_RUN_IN_PROGRESS",
+                message="Eksekusi agen untuk run_id ini sedang berjalan di koneksi lain.",
+            ).model_dump(),
+        )
+
+    return StreamingResponse(
+        stream_agent_run(run, session_factory=session_factory),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "X-Accel-Buffering": "no",
+        },
+    )
 
 
 app.include_router(master_data.router)

@@ -40,6 +40,9 @@ class Settings(BaseSettings):
     database_url: str = ""
     test_database_url: str = ""
     cors_origins: str = "http://localhost:5173,http://127.0.0.1:5173"
+    gemini_api_key: str = ""
+    gemini_model: str = "gemini-2.5-flash"
+    gemini_timeout_seconds: float = 20.0
 
     @property
     def normalized_database_url(self) -> str:

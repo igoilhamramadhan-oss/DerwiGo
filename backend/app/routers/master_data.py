@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, status
+from fastapi import APIRouter, Depends, Query, status
 from sqlalchemy.orm import Session
 
 from backend.app.database import get_db
@@ -188,12 +188,14 @@ def delete_ingredient_endpoint(
     "/suppliers",
     operation_id="listSuppliers",
     response_model=list[SupplierResponse],
+    responses={404: {"model": ErrorResponse}, 503: {"model": ErrorResponse}},
     summary="Daftar pemasok simulasi (Mock API) beserta harga, MOQ, dan lead time (FR-14)",
 )
 def list_suppliers_endpoint(
     db: Annotated[Session, Depends(get_db)],
+    ingredient_id: Annotated[str | None, Query()] = None,
 ) -> list[SupplierResponse]:
-    return master_data_service.list_suppliers(db)
+    return master_data_service.list_suppliers(db, ingredient_id=ingredient_id)
 
 
 @router.post(

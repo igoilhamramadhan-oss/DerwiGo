@@ -65,6 +65,14 @@ def _empty_str_to_none(value: Any) -> Any:
 
 
 OptionalHitlStatus = Annotated[HitlStatus | None, BeforeValidator(_empty_str_to_none)]
+TransferTicketStatus = Literal["IN_TRANSIT", "RECEIVED"]
+OptionalTransferStatus = Annotated[
+    TransferTicketStatus | None, BeforeValidator(_empty_str_to_none)
+]
+AuditActorRole = Literal["MANAGER", "KITCHEN_HEAD", "AI_AGENT", "SYSTEM"]
+OptionalAuditActorRole = Annotated[
+    AuditActorRole | None, BeforeValidator(_empty_str_to_none)
+]
 
 
 class HealthResponse(BaseModel):
@@ -472,6 +480,78 @@ class PurchaseOrderResponse(BaseModel):
     idempotency_key: uuid.UUID
     duplicate_prevented: bool
     status: str
+    created_at: datetime
+
+
+# ---------------------------------------------------------------------------
+# Logistics Transfers, Purchase Order List, & Audit Logs (E2-S4a)
+# ---------------------------------------------------------------------------
+
+
+class TransferTicketResponse(BaseModel):
+    ticket_id: uuid.UUID
+    source_branch_id: str
+    source_branch_name: str
+    target_branch_id: str
+    target_branch_name: str
+    locked_batch_id: str
+    ingredient_id: str
+    ingredient_name: str
+    ingredient_unit: str
+    qty: DecimalNumber
+    status: TransferTicketStatus
+    expires_at: datetime | None = None
+    hours_to_expiry: float | None = None
+    expiry_badge: StockHealthBadge | None = None
+    created_at: datetime
+    received_at: datetime | None = None
+
+
+class TransferConfirmRequest(BaseModel):
+    model_config = ConfigDict(str_strip_whitespace=True)
+
+    branch_id: str | None = Field(default=None, max_length=64)
+
+    @field_validator("branch_id", mode="before")
+    @classmethod
+    def _normalize_branch_id(cls, value: Any) -> Any:
+        return _empty_str_to_none(value)
+
+
+class TransferConfirmResponse(BaseModel):
+    ticket: TransferTicketResponse
+    created_batch: InventoryBatchResponse
+    audit_log_id: uuid.UUID
+    message: str
+
+
+class PurchaseOrderListItem(BaseModel):
+    po_id: uuid.UUID
+    supplier_id: str
+    supplier_name: str
+    target_branch_id: str
+    target_branch_name: str
+    ingredient_id: str
+    ingredient_name: str
+    ingredient_unit: str
+    qty: DecimalNumber
+    total_cost_idr: DecimalNumber
+    idempotency_key: uuid.UUID
+    duplicate_prevented: bool
+    status: str
+    created_at: datetime
+
+
+class AuditLogResponse(BaseModel):
+    id: uuid.UUID
+    event_type: str
+    actor_role: AuditActorRole
+    summary: str
+    snapshot_timestamp: datetime | None = None
+    idempotency_key: uuid.UUID | None = None
+    manual_override: bool
+    reject_reason: str | None = None
+    metadata_json: dict[str, Any] | None = None
     created_at: datetime
 
 

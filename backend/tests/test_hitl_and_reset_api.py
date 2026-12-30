@@ -27,11 +27,13 @@ from sqlalchemy.orm import Session
 
 from backend.app import agent, demo_session
 from backend.app.database import get_db
+from backend.app.dependencies import require_demo_session
 from backend.app.main import app
 from backend.app.models import (
     AuditLog,
     Batch,
     Branch,
+    DemoSession,
     HitlQueue,
     Ingredient,
     PurchaseOrder,
@@ -528,9 +530,12 @@ def test_demo_reset_restores_all_9_tables_clears_runs_and_preserves_session_quot
     approve_res = api_client.post(f"/api/hitl/{draft.draft_id}/approve", headers=demo_headers)
     assert approve_res.status_code == 200
 
-    # Daftarkan 1 agent run selesai di memori & simulasi pemakaian kuota Q1 (3 run terpakai)
+    # Daftarkan 1 agent run selesai di memori & simulasi pemakaian kuota Q1 (3 run terpakai di DB)
     token = demo_headers["X-Demo-Session"]
-    demo_session._ACTIVE_SESSIONS[token] = 3
+    session_row = isolated_db_session.get(DemoSession, token)
+    assert session_row is not None
+    session_row.runs_used = 3
+    isolated_db_session.commit()
     completed_run = agent.create_agent_run(
         session_token=token,
         request=WhatIfRequest(scenario_code="DEMAND_SPIKE_DELAY"),
@@ -641,6 +646,7 @@ def test_hitl_and_reset_endpoints_sanitize_database_errors_as_503(
             return _override_failing_db
 
         app.dependency_overrides[get_db] = _make_failing_override(stub)
+        app.dependency_overrides[require_demo_session] = lambda: demo_headers["X-Demo-Session"]
         try:
             with TestClient(app) as client:
                 res = client.request(method, path, headers=headers)

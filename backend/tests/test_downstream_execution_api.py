@@ -29,6 +29,7 @@ from sqlalchemy.orm import Session
 
 from backend.app import agent, demo_session
 from backend.app.database import get_db
+from backend.app.dependencies import require_demo_session
 from backend.app.main import app
 from backend.app.models import (
     AuditLog,
@@ -733,6 +734,7 @@ def test_mock_webhook_po_auth_401_not_found_404_validation_422_and_db_503(
         yield stub
 
     app.dependency_overrides[get_db] = _override_failing_db
+    app.dependency_overrides[require_demo_session] = lambda: demo_headers["X-Demo-Session"]
     try:
         with TestClient(app) as failing_client:
             res_503 = failing_client.post(

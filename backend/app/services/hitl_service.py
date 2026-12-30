@@ -26,7 +26,7 @@ from backend.app.agent import (
     create_agent_run,
     has_active_agent_run,
 )
-from backend.app.config import get_settings
+from backend.app.demo_session import acquire_agent_run_quota
 from backend.app.dependencies import ApiError
 from backend.app.models import (
     AgentRun,
@@ -39,7 +39,6 @@ from backend.app.models import (
     Supplier,
 )
 from backend.app.schemas import (
-    AgentRunMode,
     AgentRunStartResponse,
     DemoResetResponse,
     HitlApproveResponse,
@@ -567,8 +566,8 @@ def _build_replan_context(
     draft: HitlQueue,
     *,
     reject_feedback: str | None = None,
-) -> tuple[WhatIfRequest, AgentRunMode, dict[str, Any]]:
-    """Inherit WhatIfRequest, mode, & deterministic constraints from parent AgentRun."""
+) -> tuple[WhatIfRequest, dict[str, Any]]:
+    """Inherit WhatIfRequest & deterministic constraints from parent AgentRun."""
     parent_run = db.get(AgentRun, draft.run_id)
     if parent_run is not None and parent_run.request_json:
         base_req = WhatIfRequest.model_validate(parent_run.request_json)
@@ -594,10 +593,7 @@ def _build_replan_context(
             parent_ctx.get("prefer_fastest_lead_time", False)
         ),
     }
-    mode: AgentRunMode = (
-        "LIVE_GEMINI" if get_settings().gemini_api_key.strip() else "REPLAY_MODE"
-    )
-    return replan_request, mode, inherited_constraints
+    return replan_request, inherited_constraints
 
 
 def _resolve_max_consumable_qty(
@@ -796,11 +792,16 @@ def replan_stale_hitl_draft(
                 },
             )
 
-        replan_request, mode, constraints = _build_replan_context(db, draft)
+        replan_request, constraints = _build_replan_context(db, draft)
+        quota_decision = acquire_agent_run_quota(
+            db=db,
+            session_token=session_token,
+            commit=False,
+        )
         run = create_agent_run(
             session_token=session_token,
             request=replan_request,
-            mode=mode,
+            mode=quota_decision.mode,
             db=db,
             commit=True,
             initial_reject_count=draft.reject_count,
@@ -824,6 +825,8 @@ def replan_stale_hitl_draft(
         stream_url=f"/api/agent/runs/{run.run_id}/stream",
         mode=run.mode,
         checkpoint_step=run.checkpoint_step,
+        replay_reason=quota_decision.replay_reason,
+        quota_status=quota_decision.quota_status,
     )
 
 
@@ -1115,6 +1118,11 @@ def _reject_and_schedule_replan(
     session_token: str,
 ) -> HitlRejectResponse:
     """Reject draft (attempt 1 or 2) and schedule a deterministic agent re-plan run."""
+    quota_decision = acquire_agent_run_quota(
+        db=db,
+        session_token=session_token,
+        commit=False,
+    )
     current_status = draft.status
     next_reject_count = draft.reject_count + 1
     rejected_badges = [
@@ -1132,7 +1140,7 @@ def _reject_and_schedule_replan(
         _raise_draft_not_pending(draft.draft_id, current_status)
     db.refresh(draft)
 
-    replan_request, mode, _ = _build_replan_context(
+    replan_request, _ = _build_replan_context(
         db,
         draft,
         reject_feedback=payload.reject_reason,
@@ -1140,7 +1148,7 @@ def _reject_and_schedule_replan(
     replan_run = create_agent_run(
         session_token=session_token,
         request=replan_request,
-        mode=mode,
+        mode=quota_decision.mode,
         db=db,
         commit=False,
         initial_reject_count=next_reject_count,
@@ -1182,6 +1190,8 @@ def _reject_and_schedule_replan(
         replan_run_id=replan_run.run_id,
         stream_url=f"/api/agent/runs/{replan_run.run_id}/stream",
         mode=replan_run.mode,
+        replay_reason=quota_decision.replay_reason,
+        quota_status=quota_decision.quota_status,
         message=(
             f"Draf ditolak dan evaluasi ulang agen ke-{next_reject_count} "
             "siap dijalankan via SSE."
@@ -1348,7 +1358,7 @@ def execute_demo_reset(db: Session) -> DemoResetResponse:
             message="Gagal mereset data simulasi di database. Silakan coba lagi.",
         ) from exc
 
-    # Bersihkan mirror agent runs HANYA setelah commit DB berhasil; _ACTIVE_SESSIONS tetap utuh
+    # Clear in-memory agent runs only after DB commit; demo_sessions & daily_quota_usage stay intact.
     clear_agent_runs()
 
     return DemoResetResponse(

@@ -1,276 +1,193 @@
-# [TECH SPEC] [FEAT] Issue #23: Frontend UI Gerbang HITL Lanjutan & Tombol Retry SSE di Layar Komando (/) (E2-S1b)
-- **Target GitHub Issue:** #23
-- **Branch Terkait:** `feature/issue-23-frontend-hitl-resilience`
-- **Traceability (`PRD.md`):** `[Covers: FR-08, FR-09, FR-10, RULE-07, RULE-08, RULE-09, RULE-10]`
-- **Arsip Permanen:** `docs/specs/issue-23-feat-frontend-hitl-resilience.md`
-- **Prasasti Epik:** `docs/epics/e2-s1-hitl-resilience.md` (Fase 2 dari 2; lanjutan dari `E2-S1a` Issue #20)
-- **Status Pedagogy Review (CS50 3-Sumbu):** 🟢 SIAP LANJUT *(seluruh 5 temuan CS50 Pedagogy Plan Review telah dirapikan)*
+# [TECH SPEC] [FEAT] Issue #26: E3-S1a Backend Pengaman Kuota Gemini Q1 Persisten, Cooldown 10 Detik, & Auto-Switch Mode Replay
+- **Target GitHub Issue:** #26
+- **Branch Terkait:** `feature/issue-26-backend-quota-replay-guard`
+- **Traceability (`PRD.md`):** `[Covers: FR-13, RULE-03, RULE-02, RULE-12]`
+- **Arsip Permanen:** `docs/specs/issue-26-feat-backend-quota-replay-guard.md`
+- **Prasasti Epik Induk:** `docs/epics/e3-s1-quota-replay-guard.md` *(Fase 1 dari 2; Fase 2 `E3-S1b` Frontend UI berada di Backlog)*
 
 ---
 
-## 1. Tujuan & Pijakan Fakta Repositori
-Menuntaskan **Fase 2 Epik `E2-S1`** ([`docs/epics/e2-s1-hitl-resilience.md`](../epics/e2-s1-hitl-resilience.md)) pada **Layar Komando Terpadu (`/`)** bertema *Warm Culinary Ledger* agar seluruh mekanisme ketahanan gerbang Human-in-the-Loop (HITL) dan pemulihan *checkpoint* SSE dapat digunakan langsung oleh Manajer Operasional dan juri:
-1. **Form *Edit & Approve* inline** (ubah kuantitas transfer, kuantitas PO, dan pilihan pemasok) disertai **dialog konfirmasi merah `MANUAL_OVERRIDE`** (`409 OVERRIDE_CONFIRMATION_REQUIRED`) yang merinci 3 pagar risiko lunak dan selisih biaya awal vs baru (`RULE-07`).
-2. **Form *Reject* inline** (alasan wajib 3-500 huruf + 3 pilihan cepat koreksi deterministik) dengan batas maksimal **2 kali *re-plan* agen**, serta **penolakan ke-3** yang otomatis membuka form penyesuaian manual + akses langsung ke **Tutup Draf Permanen** (`RULE-08`).
-3. **Banner terracotta *Pre-Flight Stale*** (`409 PREFLIGHT_STALE_REPLAN_REQUIRED`) berisi daftar alasan stok/umur simpan basi + tombol 1-klik **"Hitung Ulang Agen Sekarang"** menuju `/api/hitl/{draft_id}/replan` (`RULE-09`).
-4. **4 tab filter antrean HITL** (`Semua`, `Menunggu`, `Hitung Ulang`, `Selesai`) dan **tombol *Retry* di panel *Agent Thought Trace*** yang mempertahankan langkah `1..K` tetap hijau serta menyinkronkan status *checkpoint* via `GET /api/agent/runs/{run_id}` saat koneksi SSE terputus (`FR-10`, `RULE-10`).
+## 1. Ringkasan Eksekutif & Konsensus `/design-review #26`
+Tiket ini memigrasikan pengelolaan sesi demo dan pembatas kuota **`Q1`** dari kamus memori RAM (`_ACTIVE_SESSIONS`) ke 2 tabel PostgreSQL persisten (`demo_sessions` & `daily_quota_usage`) agar panggung demo publik **DerwiGo** tahan terhadap *container sleep/restart* Railway/Render, kebal terhadap *bypass* lewat `POST /api/demo/reset`, dan selalu beralih mulus ke **Mode Cadangan Replay** saat batas sesi (`5 run`) atau harian (`40 run` WIB) tercapai.
 
-### Fakta Audit Fisik (`🟢 Verified`)
-- **Backend & Database Neon Sudah Siap:** Branch `feature/issue-23-frontend-hitl-resilience` berbasis `main` (`018d70e`, PR #22) dengan `docs/api/openapi.json` (`24 paths, 31 operasi, 31 schemas`) dan `alembic_version = 0002_add_agent_runs` terverifikasi aktif di Neon via MCP PostgreSQL.
-- **Kontrak Endpoint Pemasok Riil ([`backend/app/routers/master_data.py`](../../backend/app/routers/master_data.py#L185-L196) & [`master_data_service.py`](../../backend/app/services/master_data_service.py#L604-L658)):** `GET /api/suppliers?ingredient_id=...` mengembalikan `list[SupplierResponse]` dengan harga efektif per bahan dihitung server langsung ke field **`unit_price_idr`** (serta sudah memiliki proteksi error database `503`).
-- **Kontrak Error `409` Backend ([`backend/app/services/hitl_service.py`](../../backend/app/services/hitl_service.py)):**
-  - `PREFLIGHT_STALE_REPLAN_REQUIRED` (`L422-L433`): `detail = { draft_id, status: "STALE_REPLAN_REQUIRED", reasons: string[] }`.
-  - `OVERRIDE_CONFIRMATION_REQUIRED` (`L956-L971`): `detail = { draft_id, risk_reasons: Array<{ code, message }>, original_total_cost_idr, new_total_cost_idr, max_consumable_qty }`.
-  - `INSUFFICIENT_DONOR_BATCH_STOCK` (`L911-L925`): `detail = { draft_id, locked_batch_id, requested_qty, available_qty }`.
-  - `AGENT_RUN_NOT_RETRYABLE` ([`backend/app/agent.py`](../../backend/app/agent.py#L446-L455)): dikembalikan `409` oleh `POST /api/agent/runs/{run_id}/retry` apabila status run bukan `FAILED`.
-- **Celah Klien API ([`frontend/src/types/api.ts`](../../frontend/src/types/api.ts#L45-L53) & [`frontend/src/lib/api.ts`](../../frontend/src/lib/api.ts#L168-L214)):** `ErrorResponsePayload`, `ApiError`, dan `ApiResult<T>` belum meneruskan objek `detail`, serta belum memiliki pembungkus `fetchSuppliers`, `replanHitlDraft`, `editAndApproveHitlDraft`, `rejectHitlDraft`, `fetchAgentRunStatus`, dan `retryAgentRun`.
-- **Celah Komponen, Skrip, & Token CSS:**
-  - [`frontend/src/components/command/HitlDecisionCard.tsx`](../../frontend/src/components/command/HitlDecisionCard.tsx) (`485` baris) hanya memiliki 3 tab (`Semua`, `Menunggu`, `Disetujui`) dan 1 tombol *Approve* dasar dengan catatan placeholder Epik 1.
-  - [`frontend/src/pages/CommandPage.tsx`](../../frontend/src/pages/CommandPage.tsx) (`419` baris) belum menyimpan `activeRunId` / `checkpointStep`, selalu mengosongkan `stepsByIndex` saat membuka stream baru, dan [`frontend/src/components/command/AgentThoughtTracePanel.tsx`](../../frontend/src/components/command/AgentThoughtTracePanel.tsx) (`187` baris) belum merender info *checkpoint* maupun tombol *Retry*.
-  - [`frontend/src/index.css`](../../frontend/src/index.css#L20-L56) belum mendaftarkan `--color-amber-100`, `--color-amber-600`, `--color-terracotta-600` pada `@theme inline` maupun aturan cursor `input[type="checkbox"]` / `input:disabled`.
-  - [`frontend/package.json`](../../frontend/package.json#L6-L12) memiliki skrip `dev`, `build`, `preview`, `test`, `test:watch` (tidak ada skrip `lint`; pemeriksaan statis Tier 1 menggunakan `npx tsc -p tsconfig.app.json --noEmit` dengan `strict`, `noUnusedLocals`, `noUnusedParameters`, `noFallthroughCasesInSwitch`).
-  - [`frontend/src/__tests__/CommandCenter.test.tsx`](../../frontend/src/__tests__/CommandCenter.test.tsx#L318-L320) (`700` baris) memuat 2 assertion lama Epik 1 (*Edit & Approve* / *Reject* belum ada dan label tab `Disetujui`) yang secara sadar berevolusi pada Issue #23.
-- **Zero Dependensi Eksternal Baru:** Tidak ada perubahan pada `frontend/package.json` (menggunakan pola dialog *focus trap* + `Escape` native seperti [`WhatIfSimulatorPanel.tsx`](../../frontend/src/components/command/WhatIfSimulatorPanel.tsx#L78-L117)).
+**4 Keputusan Terkunci dari `/design-review #26`:**
+1. **Isu 1 (`Opsi 1` - 100% DB-Only):** Hapus total `_ACTIVE_SESSIONS` dari `backend/app/demo_session.py`; seluruh pembacaan/penulisan sesi dan kuota menggunakan PostgreSQL via `Depends(get_db)`, disertai perapian fixture tes eksisting agar bebas ketergantungan RAM.
+2. **Isu 2 (`Opsi 1` - Helper Jam `_utc_now()` + `Settings`):** Kunci default produksi resmi `Q1` pada `Settings` (`backend/app/config.py`): `demo_session_runs_limit = 5`, `demo_daily_runs_limit = 40`, `demo_cooldown_seconds = 10`. Hitung sisa detik cooldown memakai `math.ceil` (`1..10`) dan kalender WIB portabel (`timezone(timedelta(hours=7))`, aman di Python 3.10 Windows & Linux tanpa `tzdata`). Override `demo_cooldown_seconds=0` hanya di objek `Settings(...)` lokal pada 2 suite tes lama beruntun (`test_hitl_resilience_api.py`, `test_agent_sse.py`).
+3. **Isu 3 (`Opsi 1` - Single Atomic Unit-of-Work):** `acquire_agent_run_quota(db, session_token, commit=False)` berjalan di dalam 1 transaksi database yang sama dengan `create_agent_run` (dan `HitlQueue` + `AuditLog` pada `/reject`) memakai ORM standar portabel PostgreSQL/SQLite, ditutup 1x `db.commit()` dan `db.rollback()` penuh jika gagal (`0` *ghost quota burn*).
+4. **Isu 4 (`Opsi 1` - `replay_reason` + Snapshot `quota_status`):** Tambah field aditif `replay_reason` pada `DemoStatusResponse`, `AgentRunStartResponse`, & `HitlRejectResponse`, serta snapshot opsional `quota_status: DemoStatusResponse | None = None` pada `AgentRunStartResponse` & `HitlRejectResponse` melalui 1 fungsi builder tunggal `build_demo_status(...)`. Lengkapi respons `429` dan `503` pada OpenAPI.
+
+**Kepatuhan `PRD.md` & `Non-Goals`:**
+- Selaras penuh dengan `FR-13`, `RULE-03`, `RULE-02`, dan `RULE-12`; tidak menambah fitur di luar *In-Scope* (tidak menyentuh UI `frontend/`, tidak menambah Redis/portal terpisah, tidak menyambungkan hook `trigger_agent` di `POST /api/sales-logs`).
+- Klasifikasi Jalur QA: **Jalur 1 (Pure Backend - Zero UI Footprint)** -> Fokus Tier 1-3 (`ruff`, `pytest`, `compileall`, ekspor `docs/api/openapi.json`).
 
 ---
 
-## 2. Konsensus Arsitektur Terkunci (Dari `/feature-spec`, `/design-review #23`, & CS50 Plan Review)
-1. **Keputusan UX Fase 1 (`1A + 2A` & `1A + 2A`):**
-   - Form *Edit & Approve* dan *Reject* tampil ***inline* bergantian** di dalam Kartu HITL (hanya 1 mode aktif: `'VIEW' | 'EDIT' | 'REJECT'`).
-   - Pelanggaran risiko `409 OVERRIDE_CONFIRMATION_REQUIRED` membuka **dialog merah tegas** (`ManualOverrideDialog.tsx`, `role="alertdialog"`, `aria-modal="true"`, *focus trap*, `Esc`, kembalikan fokus via `submitBtnRef` eksplisit dengan cek `isConnected`) berisi alasan risiko & perbandingan biaya awal vs baru.
-   - Form *Reject* memuat input alasan wajib (`3-500` huruf + penghitung), info sisa kesempatan (`Sisa 2/2`, `Sisa 1/2`, atau batas habis), **3 pilihan cepat koreksi opsional** (hindari pemasok ini, hindari cabang donor ini, utamakan pengiriman tercepat), dan pada **penolakan ke-3** otomatis membuka mode `'EDIT'` (atau menutup permanen jika mencentang *"Tutup Draf Permanen"*). Klik *"Tutup Draf Permanen"* di `HitlEditForm` selalu beralih ke `HitlRejectForm` dengan centang `close_permanently` aktif otomatis.
-   - Kondisi `STALE_REPLAN_REQUIRED` menampilkan **banner terracotta** + daftar alasan basi + tombol 1-klik **"Hitung Ulang Agen Sekarang"** (dan otomatis mengalihkan `statusFilter` dari `'PENDING_APPROVAL'` ke `'STALE_REPLAN_REQUIRED'` agar kartu tidak lenyap!).
-   - Tab antrean menjadi **4 tab ringkas**: `Semua`, `Menunggu` (`PENDING_APPROVAL`), `Hitung Ulang` (`STALE_REPLAN_REQUIRED`), dan `Selesai` (`APPROVED` + `MANUAL_OVERRIDE` + `REJECTED`).
-   - Kotak error SSE menampilkan **info langkah *checkpoint* terakhir** (mis. *"Langkah 1-2 tersimpan, lanjut dari langkah 3"*) + tombol **"Lanjutkan dari Checkpoint (Retry)"**.
-2. **Keputusan Teknis Fase 2, `/design-review #23`, & Perapian CS50:**
-   - **Struktur Komponen & State Ramping:** Pecah 3 sub-komponen modular (`HitlEditForm.tsx`, `ManualOverrideDialog.tsx`, `HitlRejectForm.tsx`) di `frontend/src/components/command/`, sementara orkestrasi SSE & HITL tetap linear di `CommandPage.tsx` memakai 1 state `activeHitlAction: 'APPROVE' | 'EDIT' | 'REJECT' | 'REPLAN' | null` (menggantikan 4 boolean loading) dan 1 state `hitlActionError` yang tampil pada permukaan aktif. Banner mode manual penolakan ke-3 diturunkan langsung dari `activeDraft.reject_count >= 3`.
-   - **Masalah 1 (`Opsi 1`):** Perluas `ErrorResponsePayload`, `ApiError`, dan `ApiResult<T>` dengan `detail?: Record<string, unknown> | null` + 2 helper *runtime type guard* defensif (`extractPreflightStaleDetail` & `extractOverrideConfirmationDetail`).
-   - **Masalah 2 (`Opsi 1` + Guard 4 Status SSE):** 1 helper SSE bersama di `CommandPage.tsx` (`startAgentStream`) yang melacak `activeRunId` & `checkpointStep`; saat `EventSource.onerror`, sinkronkan seluruh 4 kemungkinan status (`INTERRUPTED_HITL`, `FAILED`, `RUNNING`/`PENDING`, atau fetch gagal) via `GET /api/agent/runs/{run_id}` *sebelum* menonaktifkan `isStreaming` (dijaga `activeRunIdRef` + `isMountedRef`); saat *Retry*, panggil `POST /api/agent/runs/{run_id}/retry` dengan `preservePreviousSteps = true` agar langkah `1..K` tetap hijau (dan bila membalas `409 AGENT_RUN_NOT_RETRYABLE`, panggil ulang `fetchAgentRunStatus` agar pulih otomatis).
-   - **Masalah 3 (`Opsi 1` + Opsi A Pemasok):** *Fresh fetch* `GET /api/suppliers?ingredient_id=...` -> `SupplierResponse[]` (harga dari **`unit_price_idr`**) langsung di dalam `HitlEditForm.tsx` tiap form dibuka (+ *cancellation guard*, opsi eksplisit `<option value="">Pilih pemasok PO...</option>`, cadangan pemasok bawaan & tombol *"Muat Ulang Daftar Pemasok"*), `key={activeDraft.draft_id}`, serta reset mode ke `'VIEW'` saat pindah draf.
-   - **Masalah 4 (`Opsi 1`):** Lengkapi `@theme inline` (`--color-amber-100`, `--color-amber-600`, `--color-terracotta-600`) & cursor checkbox di `frontend/src/index.css`; perbarui 2 assertion evolusi Epik 1 di `CommandCenter.test.tsx`; ekstrak fixture mock bersama ke `frontend/src/__tests__/helpers/commandMock.ts`; buat suite baru `frontend/src/__tests__/HitlResilience.test.tsx`.
+## 2. Skema Database & Migrasi Alembic `0003`
+**Verifikasi Live PostgreSQL Neon (`🟢 Verified` via MCP `postgres:query`):**
+Saat ini Neon memiliki 10 tabel operasional (`agent_runs`, `audit_logs`, `batches`, `branches`, `hitl_queue`, `ingredients`, `purchase_orders`, `sales_logs`, `suppliers`, `transfer_tickets`) pada revisi `alembic_version = "0002_add_agent_runs"`.
+
+**2 Tabel Aditif Baru (`backend/migrations/versions/0003_add_demo_quota_tables.py`, `down_revision = "0002_add_agent_runs"`):**
+
+1. **Tabel `demo_sessions` (`DemoSession`):**
+   - `session_token`: `String(128)`, `primary_key=True` (format `demo-<uuid4>`)
+   - `runs_used`: `Integer`, `nullable=False`, `server_default=text("0")`, `CheckConstraint("runs_used >= 0", name="ck_demo_sessions_runs_used_non_negative")`
+   - `last_triggered_at`: `DateTime(timezone=True)`, `nullable=True` *(diperbarui hanya ketika pemicu evaluasi agen baru lolos validasi & cooldown)*
+   - `created_at`: `DateTime(timezone=True)`, `nullable=False`, `server_default=func.now()`
+
+2. **Tabel `daily_quota_usage` (`DailyQuotaUsage`):**
+   - `quota_date_wib`: `Date`, `primary_key=True` *(tanggal kalender WIB `UTC+7`, mis. `2026-12-30`)*
+   - `live_runs_used`: `Integer`, `nullable=False`, `server_default=text("0")`, `CheckConstraint("live_runs_used >= 0", name="ck_daily_quota_usage_live_runs_non_negative")`
+   - `updated_at`: `DateTime(timezone=True)`, `nullable=False`, `server_default=func.now()`
+
+**Aturan Isolasi Reset (`RULE-12` & `RULE-03`):**
+- `DemoSession` dan `DailyQuotaUsage` **DILARANG** dimasukkan ke `RESET_DELETE_ORDER` di `backend/app/seed.py`. `POST /api/demo/reset` tetap hanya mereset 10 tabel simulasi sehingga sesi aktif dan hitungan kuota `Q1` tetap 100% utuh.
 
 ---
 
-## 🎨 Kontrak Antarmuka (Input Wajib untuk `/prototype` & *Visual Contract Gate*)
-
-> **Kalibrasi `antislop` (Mode `DURING` - Session Override):**
-> *Design Read:* Layar Komando Operasional & Gerbang Keputusan HITL untuk Manajer Operasional & Juri Lomba, gaya *Warm Culinary Ledger* (Light Mode tunggal sesuai `.agents/rules/DESIGN.md` §2 sebagai *override* resmi `R-21/R-37`), dial **`ENERGY 1 / RHYTHM 2 / MOTION 1`**. Seluruh copy UI wajib bebas karakter em dash (`R-02`), memakai label tombol spesifik (`R-15`), kontras teks WCAG AA `>= 4.5:1` (`R-25`), tap target mobile `>= 44px` (`R-03`), keyboard + focus trap + `Esc` (`R-32`), dan `cursor: pointer`/`not-allowed` (`R-39`).
-
-### 1. Daftar Field Data yang Sah Tampil
-- **Tab Filter Kartu HITL (`HitlDecisionCard`):** `Semua (N)`, `Menunggu (N)` (`PENDING_APPROVAL`), `Hitung Ulang (N)` (`STALE_REPLAN_REQUIRED`), `Selesai (N)` (`APPROVED` | `MANUAL_OVERRIDE` | `REJECTED`).
-- **Banner *Pre-Flight Stale* (`HitlDecisionCard`):** Pesan ringkas server (`message`), daftar poin `reasons[]` (mis. transaksi POS baru pasca-snapshot atau sisa umur simpan donor `<= 12` jam), serta `snapshot_timestamp` monospace pada kartu.
-- **Footer Aksi Kartu `PENDING_APPROVAL` (`HitlDecisionCard`):** Info sisa kesempatan *re-plan* (`Sisa hitung ulang agen: X/2` atau `Batas hitung ulang agen 2/2 habis`), ditambah 3 tombol aksi (`Sahkan Keputusan (Approve)`, `Edit & Approve`, `Reject`).
-- **Form *Edit & Approve* Inline (`HitlEditForm`):**
-  - Input angka `Kuantitas Transfer FEFO` (`proposed_transfer_qty`, satuan `draft.ingredient_unit`, terkunci `0` + catatan bantuan bila `locked_batch_id === null`, batas referensi `locked_batch_id` & `source_branch_name`).
-  - Input angka `Kuantitas PO Pemasok` (`proposed_po_qty`, satuan `draft.ingredient_unit`).
-  - Dropdown `Pemasok PO` (`proposed_supplier_id`), selalu diawali opsi `<option value="">Pilih pemasok PO...</option>`, diisi dari `SupplierResponse[]` (`GET /api/suppliers?ingredient_id=...`): `name`, `tier`, **`unit_price_idr`** (`.ledger-tabular`), `moq_qty`, dan `lead_time_hours` jam; fallback ke pemasok bawaan draf bila fetch gagal.
-  - Banner pemberitahuan otomatis diturunkan dari `draft.reject_count >= 3` (*"Batas 2x hitung ulang agen telah habis. Sesuaikan angka pengadaan secara manual di bawah ini, atau pilih Tutup Draf Permanen."*).
-- **Dialog Konfirmasi Merah `MANUAL_OVERRIDE` (`ManualOverrideDialog`):**
-  - Lencana `KONFIRMASI MANUAL OVERRIDE` (`badge-override`), judul tegas *"Angka ubahan melewati batas risiko pengadaan"*.
-  - Daftar poin `risk_reasons[]` (`code` + `message` dari backend: `WASTE_SHELF_LIFE_EXCEEDED`, `PO_BELOW_MOQ`, `BUDGET_EXCEEDED`).
-  - Ringkasan perbandingan angka (`.ledger-tabular`): **Estimasi Biaya Awal** (`original_total_cost_idr`), **Estimasi Biaya Baru** (`new_total_cost_idr`), selisih biaya (`+Rp ...`), serta **Batas Konsumsi Aman** (`max_consumable_qty`, bila `> 0`).
-  - Catatan kepatuhan: *"Jika dilanjutkan, keputusan akan disahkan dengan cap `MANUAL_OVERRIDE` di Audit Log."*
-- **Form *Reject* Inline (`HitlRejectForm`):**
-  - Indikator kesempatan penolakan (`Penolakan ke-1 dari 2 hitung ulang`, `Penolakan ke-2 dari 2 hitung ulang`, atau `Penolakan ke-3: batas hitung ulang agen habis`).
-  - Textarea `Alasan Koreksi (Wajib)` (`reject_reason`, `3-500` huruf) + penghitung karakter `.ledger-tabular` (`N/500`).
-  - Pada penolakan ke-1 & ke-2 (`draft.reject_count < 2`): 3 centang pilihan cepat opsional:
-    1. *"Hindari pemasok ini (`proposed_supplier_name`)"* *(tampil hanya jika `draft.proposed_supplier_id` ada)*.
-    2. *"Hindari cabang donor ini (`source_branch_name`)"* *(tampil hanya jika `draft.source_branch_id` ada)*.
-    3. *"Utamakan pemasok dengan pengiriman tercepat"* (`prefer_fastest_lead_time`).
-  - Pada penolakan ke-3+ (`draft.reject_count >= 2`): 1 centang opsional *"Tutup draf ini secara permanen (tanpa membuat pesanan/transfer)"* (`close_permanently`).
-- **Kotak Pemulihan *Retry* di *Agent Thought Trace* (`AgentThoughtTracePanel`):**
-  - Pesan gagal manusiawi (`streamError`), label status *checkpoint* tersimpan (`.ledger-tabular`, mis. *"Checkpoint tersimpan: langkah 1-2 aman, siap lanjut dari langkah 3"* atau *"Belum ada langkah selesai, siap mulai ulang dari langkah 1"*), dan tombol **"Lanjutkan dari Checkpoint (Retry)"**.
-
-### 2. Daftar Tombol Aksi & Handler / Endpoint Tujuan
-| Tombol Aksi | Komponen | Handler / Endpoint Tujuan | Kondisi `disabled` |
-| :--- | :--- | :--- | :--- |
-| **Tab Filter (`Semua` / `Menunggu` / `Hitung Ulang` / `Selesai`)** | `HitlDecisionCard` | `onFilterChange` -> state `statusFilter` (client-side) | Tidak pernah |
-| **Sahkan Keputusan (Approve)** | `HitlDecisionCard` | `POST /api/hitl/{draft_id}/approve` (200 atau 409 Stale -> pindah tab `Hitung Ulang`) | `!canMutate \|\| isBusy \|\| isStreaming` |
-| **Edit & Approve** *(buka form)* | `HitlDecisionCard` | Set `cardMode = 'EDIT'` & bersihkan `hitlActionError` | `!canMutate \|\| isBusy \|\| isStreaming` |
-| **Reject** *(buka form)* | `HitlDecisionCard` | Set `cardMode = 'REJECT'` & bersihkan `hitlActionError` | `!canMutate \|\| isBusy \|\| isStreaming` |
-| **Hitung Ulang Agen Sekarang** *(banner Stale)* | `HitlDecisionCard` | `POST /api/hitl/{draft_id}/replan` -> buka SSE stream baru | `!canMutate \|\| isBusy \|\| isStreaming` |
-| **Simpan & Sahkan Perubahan** *(form Edit)* | `HitlEditForm` | Validasi klien -> `POST /api/hitl/{draft_id}/edit-approve` (`confirm_override: false`) | `!canMutate \|\| isBusy \|\| isStreaming` |
-| **Muat Ulang Daftar Pemasok** *(saat fetch katalog gagal)* | `HitlEditForm` | Ulang `GET /api/suppliers?ingredient_id=...` | `isLoadingSuppliers` |
-| **Batal** *(form Edit / Reject)* | `HitlEditForm` / `HitlRejectForm` | Set `cardMode = 'VIEW'` & bersihkan `hitlActionError` | `isBusy` |
-| **Tetap Sahkan (Manual Override)** *(dialog merah)* | `ManualOverrideDialog` | `POST /api/hitl/{draft_id}/edit-approve` (`confirm_override: true`) | `isBusy` |
-| **Batal** *(dialog merah / tombol `Esc`)* | `ManualOverrideDialog` | Tutup dialog tanpa mutasi & kembalikan fokus ke `submitBtnRef` (bila `isConnected`) | `isBusy` |
-| **Kirim Penolakan & Hitung Ulang** *(atau **Lanjut ke Penyesuaian Manual** / **Tutup Draf Permanen**)* | `HitlRejectForm` | Validasi klien (`3-500` huruf) -> `POST /api/hitl/{draft_id}/reject` -> SSE baru (ke-1/2), auto-buka `'EDIT'` (ke-3), atau `REJECTED` + pindah tab `Semua` (`close_permanently`) | `!canMutate \|\| isBusy \|\| isStreaming` |
-| **Tutup Draf Permanen** *(pada mode manual `reject_count >= 3` di `HitlEditForm`)* | `HitlEditForm` | Selalu alihkan `cardMode = 'REJECT'` dengan `initialClosePermanently = true` agar Manajer mengisi/mengonfirmasi alasan penutupan (`3-500` huruf) | `!canMutate \|\| isBusy \|\| isStreaming` |
-| **Lanjutkan dari Checkpoint (Retry)** | `AgentThoughtTracePanel` | `POST /api/agent/runs/{run_id}/retry` -> buka SSE (`preservePreviousSteps: true`); jika `409 AGENT_RUN_NOT_RETRYABLE`, sinkronkan via `GET /api/agent/runs/{run_id}` | `!canMutate \|\| isStreaming \|\| isRetrying \|\| !failedRunId` |
-
-*(Keterangan: `canMutate = demoStatus.session_active && role === 'MANAGER'`; `isBusy = activeHitlAction !== null`.)*
-
-### 3. Spesifikasi 5 State Wajib (`DESIGN.md` §7)
-1. **Default:** Kartu HITL menampilkan 4 tab ringkas dengan jumlah akurat, blok perbandingan Transfer FEFO vs PO, dan 3 tombol aksi sejajar (stacked vertikal rapi di mobile `375px`). Form Edit & Reject tertutup sampai diklik.
-2. **Loading:**
-   - Saat memuat daftar pemasok di `HitlEditForm`: teks inline *"Memuat daftar pemasok..."* sementara pemasok bawaan tetap terpilih.
-   - Saat `activeHitlAction !== null` atau `isRetrying`: tombol aktif menampilkan label progres eksplisit (*"Mengesahkan..."*, *"Menyimpan perubahan..."*, *"Mengesahkan Override..."*, *"Mengirim penolakan..."*, *"Memulai hitung ulang..."*, *"Melanjutkan dari checkpoint..."*) dan seluruh aksi lain terkunci.
-3. **Empty:**
-   - Tab `Hitung Ulang` kosong: *"Tidak ada draf yang memerlukan hitung ulang Pre-Flight."*
-   - Tab `Selesai` kosong: *"Belum ada keputusan HITL yang selesai diproses pada sesi ini."*
-   - Draf tanpa `locked_batch_id`: input transfer terkunci `0` dengan keterangan konkret *"Tidak ada batch donor terkunci pada draf ini; penyesuaian berlaku pada PO pemasok."*
-4. **Error / Timeout:**
-   - Validasi form klien (inline `role="alert"`): menolak `transfer + po <= 0`, angka negatif, pemasok kosong saat `po > 0`, atau alasan Reject `< 3` huruf tanpa memanggil API.
-   - Error `409 PREFLIGHT_STALE_REPLAN_REQUIRED`: alihkan tab bila sebelumnya `Menunggu` ke `Hitung Ulang`, tampilkan banner terracotta (`bg-terracotta-50 border-terracotta-200 text-terracotta-700`) berisi alasan basi + tombol **"Hitung Ulang Agen Sekarang"**.
-   - Error `409 OVERRIDE_CONFIRMATION_REQUIRED`: membuka `ManualOverrideDialog` crimson (`role="alertdialog"`).
-   - Error `409 INSUFFICIENT_DONOR_BATCH_STOCK` / `401` / `503`: kotak crimson lembut (`bg-danger-50 border-danger-200 text-danger-700`) tampil hanya pada permukaan aktif (di dalam dialog jika dialog terbuka, jika tidak pada form aktif atau kartu).
-   - Error / Putus SSE: kotak crimson di `AgentThoughtTracePanel` berisi info *checkpoint* tersimpan + tombol **"Lanjutkan dari Checkpoint (Retry)"** (atau pulih otomatis memuat Kartu HITL bila `GET /api/agent/runs/{run_id}` mendeteksi `INTERRUPTED_HITL`).
-5. **Focus / Disabled:**
-   - Seluruh kontrol memakai `.ledger-focus-ring`, `cursor: pointer` saat aktif, dan `cursor: not-allowed` saat `disabled`.
-   - `ManualOverrideDialog` wajib menerapkan *focus trap* (`Tab`/`Shift+Tab`), penutupan `Escape`, dan pengembalian fokus ke `submitBtnRef` eksplisit (`if (el?.isConnected && !el.disabled) el.focus()`).
-   - Saat *read-only preview* atau *Kepala Dapur*: tombol **Approve**, **Edit & Approve**, **Reject**, **Hitung Ulang Agen Sekarang**, dan **Retry** tampil `disabled` dengan keterangan ramah.
-
-### 4. *Visual Scope Lock* (Larangan Penambahan Sepihak di `/prototype` maupun `/execute`)
-- **DILARANG** menambahkan kontrol/indikator pembatas kuota `Q1` baru (5 run/sesi, cooldown 10s, 40 run/hari) di luar yang sudah ada di topbar (masuk tiket `E3-S1`).
-- **DILARANG** menambahkan form *What-If Kustom* atau mengubah 3 tombol preset *What-If* eksisting di `WhatIfSimulatorPanel.tsx`.
-- **DILARANG** menambahkan *Dark Mode toggle*, library modal/komponen eksternal baru, emoji dekoratif di copy UI, atau warna hex di luar `design-tokens.css`.
-- **DILARANG** menyentuh berkas `backend/`, `docs/api/openapi.json`, `frontend/package.json`, `AppShell.tsx`, `InventoryPage.tsx`, `LogisticsPage.tsx`, atau `AuditLogsPage.tsx`.
-
-### 5. Prototype Manifest (*Anti-Orphaned Prototype* - Fase 4 `/prototype`)
-- **Status Visual Contract Gate:** `✅ VISUAL CONTRACT: PASS` *(diverifikasi live Penpot MCP 2026-12-30)*
-- **File & Halaman Penpot:** `DerwiGo` -> `E2-S1b - Gerbang HITL Lanjutan & Retry SSE` ([Tautan Penpot](https://design.penpot.app/?screen=workspace&team-id=51f2d744-23b9-8138-8008-f14c1806283c&file-id=af0d4999-2a12-80e9-8009-2bdb0027ee25&page-id=62e3730e-29a3-800e-8009-2cea19de828d))
-- **Daftar 7 Board / Frame (`Satu Frame = Satu State`):**
-  1. `01 - Desktop Kartu HITL 3 Aksi` (`1280 x 1025`, ID `62e3730e-29a3-800e-8009-2cea1a0f1d1d`)
-  2. `02 - Desktop Edit & Approve Inline` (`1280 x 1058`, ID `62e3730e-29a3-800e-8009-2cea252682ba`)
-  3. `03 - Desktop Dialog MANUAL_OVERRIDE` (`1280 x 900`, ID `62e3730e-29a3-800e-8009-2cea34ae3743`)
-  4. `04 - Desktop Reject & 3 Filter Cepat` (`1280 x 1148`, ID `62e3730e-29a3-800e-8009-2cea6120f294`)
-  5. `05 - Desktop Penolakan ke-3 (Mode Manual)` (`1280 x 1137`, ID `62e3730e-29a3-800e-8009-2cea75be792f`)
-  6. `06 - Desktop Stale Banner & Retry SSE` (`1280 x 1173`, ID `62e3730e-29a3-800e-8009-2cea9129105e`)
-  7. `07 - Mobile Responsive Stack (375px)` (`375 x 2237`, ID `62e3730e-29a3-800e-8009-2ceaace428fd`)
-- **Daftar Play Flow Aktif (`2` Flow):**
-  1. `Demo HITL Lanjutan & Ketahanan (Desktop)` -> mulai dari Frame `01`
-  2. `Mobile HITL Responsive (375px)` -> mulai dari Frame `07`
-- **Cakupan Interaksi & Reachability (`🟢 Verified`):** `23 wired, 0 missing`, `0 broken edges`, `0 unreachable boards` (`7/7` frame terjangkau), `0 containment violations`, `0 rogue hex colors`.
-- **Rekonsiliasi Konstanta Backend (`🟢 Verified`):** `12/12` konstanta cocok verbatim dengan `backend/app/seed.py`, `backend/app/services/hitl_service.py`, dan `backend/app/tools.py` (`Rp 218.300/kg`, `Rp 1.116.500`, `Rp 2.208.000`, `BATCH-B-SLM-01`, ambang `12 jam`, `3-500 huruf`, `2/2`, serta 5 nama resmi `TOOL_SEQUENCE`).
-- **Pengecualian `[PROTOTYPE-ONLY]`:** Tidak ada (`0` kontrol dummy non-kontrak; seluruh elemen visual 100% bagian dari kontrak produksi Issue #23).
-- **Kalibrasi `antislop` (Mode `DURING`):** `0` em dash (`R-02`), `0` copy leak, `0` state mixing, palet 100% token `design-tokens.css`, dial `ENERGY 1 / RHYTHM 2 / MOTION 1`, tap target mobile `>= 44px` (`R-03`).
-
----
-
-## 3. Sisi Gelap & Biaya Laten (*Trade-Off* & Kompromi)
-- **Zero Dependensi Eksternal Baru (`0 KB` Tambahan Paket):** Fokus dialog merah ditulis native seperti `WhatIfSimulatorPanel.tsx`; hemat bundle, namun kita harus menggunakan `submitBtnRef` eksplisit (bukan sekadar `document.activeElement`) agar pemulihan fokus tetap bekerja setelah tombol submit sempat `disabled`.
-- **Panjang `CommandPage.tsx` Bertambah (~510-540 Baris):** Sengaja tidak mengekstrak *custom hook* prematur (profil `academic` KISS) karena alur HITL + SSE hanya dipakai oleh `/`, namun penyatuan `activeHitlAction` + `hitlActionError` menjaga jumlah *state* & *props* tetap ramping.
-- **Fresh Fetch Daftar Pemasok Per Buka Form:** Menjamin daftar pemasok & `unit_price_idr` selalu sinkron setelah CRUD `/inventory` atau *Demo Reset* tanpa kode cache, dengan biaya 1 panggilan `GET /api/suppliers?ingredient_id=...` ringan tiap kali form Edit dibuka ulang.
-- **Ekspansi Terkendali Blast Radius (+3 Berkas Pendukung dari `/design-review #23`):** Menambah `frontend/src/index.css`, `frontend/src/__tests__/helpers/commandMock.ts`, dan `frontend/src/__tests__/HitlResilience.test.tsx` agar `CommandCenter.test.tsx` tidak membengkak ke 1.300+ baris.
+## 3. Kontrak API & Perubahan Skema Pydantic (Aditif / Non-Breaking)
+- **Tipe Baru (`backend/app/schemas.py`):**
+  - `ReplayReason = Literal["SESSION_LIMIT_REACHED", "DAILY_LIMIT_REACHED", "API_KEY_UNAVAILABLE"]`
+- **Pembaruan Skema (100% Backward-Compatible):**
+  - `DemoStatusResponse`: tambah `replay_reason: ReplayReason | None = None`
+  - `AgentRunStartResponse`: tambah `replay_reason: ReplayReason | None = None` dan `quota_status: DemoStatusResponse | None = None`
+  - `HitlRejectResponse`: tambah `replay_reason: ReplayReason | None = None` dan `quota_status: DemoStatusResponse | None = None`
+- **Urutan Penentuan Mode Deterministik (`resolve_run_mode`):**
+  1. `not settings.gemini_api_key.strip()` -> `("REPLAY_MODE", "API_KEY_UNAVAILABLE")`
+  2. `daily_runs_used >= settings.demo_daily_runs_limit` (`40`) -> `("REPLAY_MODE", "DAILY_LIMIT_REACHED")`
+  3. `session_runs_used >= settings.demo_session_runs_limit` (`5`) -> `("REPLAY_MODE", "SESSION_LIMIT_REACHED")`
+  4. Selain itu -> `("LIVE_GEMINI", None)`
+- **Kontrak Error Terstandardisasi:**
+  - `429 Too Many Requests` (`code = "COOLDOWN_ACTIVE"`):
+    ```json
+    {
+      "code": "COOLDOWN_ACTIVE",
+      "message": "Mohon tunggu 7 detik lagi sebelum menjalankan evaluasi agen berikutnya.",
+      "detail": {
+        "retry_after_seconds": 7,
+        "cooldown_seconds": 10
+      }
+    }
+    ```
+  - `503 Service Unavailable` (`code = "DATABASE_UNAVAILABLE"`): ter-sanitasi pada `/api/demo/activate`, `/api/demo/status`, `require_demo_session`, serta seluruh pemicu agen tanpa membocorkan kredensial DB/Gemini.
 
 ---
 
 ## 4. Peta Berkas Terdampak (*Blast Radius*)
 
-### Berkas Eksisting yang Dimodifikasi (7 Berkas)
-- `frontend/src/index.css` - daftarkan `--color-amber-100`, `--color-amber-600`, `--color-terracotta-600` di `@theme inline` dan aturan cursor `input[type="checkbox"]:not(:disabled)`, `label[for]`, `input:disabled`.
-- `frontend/src/types/api.ts` - tambahkan `detail?: Record<string, unknown> | null` di `ErrorResponsePayload` & `ApiResult<T>`, ditambah tipe `SupplierTier`, `SupplierResponse`, `AgentRunStatus`, `AgentRunStatusResponse`, `HitlEditApproveRequest`, `HitlRejectRequest`, `HitlRejectResponse`, `OverrideRiskReason`, `OverrideConfirmationDetail`, `PreflightStaleDetail`.
-- `frontend/src/lib/api.ts` - perluas `ApiError`, `parseErrorResponse`, & `parseErrorResult` membawa `detail`; tambahkan 2 *type guard* (`extractPreflightStaleDetail`, `extractOverrideConfirmationDetail`) dan 6 fungsi API (`fetchSuppliers`, `replanHitlDraft`, `editAndApproveHitlDraft`, `rejectHitlDraft`, `fetchAgentRunStatus`, `retryAgentRun`).
-- `frontend/src/components/command/HitlDecisionCard.tsx` - ubah ke 4 tab ringkas (`ALL`, `PENDING_APPROVAL`, `STALE_REPLAN_REQUIRED`, `COMPLETED`), tampilkan banner terracotta *Pre-Flight Stale* + tombol *"Hitung Ulang Agen Sekarang"*, 3 tombol footer aksi bergantian (`Approve`, `Edit & Approve`, `Reject`), integrasi `HitlEditForm` / `HitlRejectForm` / `ManualOverrideDialog` (meneruskan `submitBtnRef`), turunkan banner manual ke-3 dari `activeDraft.reject_count >= 3`, serta reset mode `'VIEW'` saat pindah draf.
-- `frontend/src/components/command/AgentThoughtTracePanel.tsx` - tampilkan informasi langkah *checkpoint* terakhir pada kotak error crimson serta tombol **"Lanjutkan dari Checkpoint (Retry)"** (terkunci saat `!canMutate`, `isStreaming`, `isRetrying`, atau `!canRetry`).
-- `frontend/src/pages/CommandPage.tsx` - simpan `activeRunId` & `checkpointStep` (+ `activeRunIdRef`), 1 state union `activeHitlAction`, 1 state `hitlActionError`, 1 helper SSE `startAgentStream(start, { preservePreviousSteps })`, sinkronkan 4 status pada `EventSource.onerror` via `fetchAgentRunStatus`, alihkan `statusFilter` otomatis saat `STALE` / `REJECTED` dari tab `Menunggu`, dan sambungkan handler `handleReplanDraft`, `handleEditApproveDraft`, `handleRejectDraft`, `handleRetryRun`.
-- `frontend/src/__tests__/CommandCenter.test.tsx` - pindahkan helper mock ke `helpers/commandMock.ts` dan perbarui tepat 2 assertion yang berevolusi dari Epik 1 (tombol Edit/Reject kini muncul; 4 tab `Semua`, `Menunggu`, `Hitung Ulang`, `Selesai`) sambil mempertahankan 100% uji regresi Epik 1.
+### A. Berkas Baru (2 File)
+1. `backend/migrations/versions/0003_add_demo_quota_tables.py` (migrasi Alembic aditif 2 tabel kuota)
+2. `backend/tests/test_quota_and_replay_api.py` (suite `pytest` 4 Invariant `Q1` + WIB rollover + Reset preservation)
 
-### Berkas Baru yang Dibuat (5 Berkas)
-- `frontend/src/components/command/HitlEditForm.tsx` - form *inline* *Edit & Approve* dengan *fresh fetch* `fetchSuppliers(ingredientId)` (`SupplierResponse.unit_price_idr`), `<option value="">Pilih pemasok PO...</option>`, *cancellation guard*, fallback pemasok bawaan, validasi sisi klien, `submitBtnRef`, dan tombol *"Tutup Draf Permanen"* saat `draft.reject_count >= 3`.
-- `frontend/src/components/command/ManualOverrideDialog.tsx` - dialog konfirmasi merah aksesibel (`role="alertdialog"`, `aria-modal="true"`, *focus trap*, `Esc`, kembalikan fokus ke `returnFocusRef` bila `isConnected`) merinci risiko & selisih biaya.
-- `frontend/src/components/command/HitlRejectForm.tsx` - form *inline* *Reject* dengan penghitung 3-500 huruf, indikator `X/2`, 3 pilihan cepat koreksi kondisional, dan centang *Tutup Draf Permanen* pada `draft.reject_count >= 2` (dapat diinisialisasi via `initialClosePermanently`).
-- `frontend/src/__tests__/helpers/commandMock.ts` - fixture bersama (`MockEventSource`, `makeBranches`, `makeHitlDraft`, `makeSuppliers`, `createCommandFetchMock` diperluas untuk seluruh rute `E2-S1a` dengan format `SupplierResponse.unit_price_idr` yang 100% identik dengan FastAPI).
-- `frontend/src/__tests__/HitlResilience.test.tsx` - suite uji `Vitest` + RTL khusus Issue #23 (seluruh 4 *Invariant* & edge case).
+### B. Berkas Produksi Dimodifikasi (9 File)
+1. `backend/app/models.py` (tambah ORM `DemoSession` & `DailyQuotaUsage`)
+2. `backend/app/config.py` (tambah default `demo_session_runs_limit=5`, `demo_daily_runs_limit=40`, `demo_cooldown_seconds=10`)
+3. `backend/app/schemas.py` (tambah `ReplayReason`, field opsional `replay_reason` & `quota_status`)
+4. `backend/app/demo_session.py` (implementasi penuh DB-only store, helper WIB, cooldown `math.ceil`, penjaga kuota atomik `acquire_agent_run_quota`, dan `build_demo_status`)
+5. `backend/app/dependencies.py` (`require_demo_session` memverifikasi token di `demo_sessions` lewat `Depends(get_db)` + guard `SQLAlchemyError -> db.rollback() + 503`)
+6. `backend/app/main.py` (sambungkan `Depends(get_db)` & `503` pada `/api/demo/activate` & `/api/demo/status`; sambungkan `acquire_agent_run_quota(..., commit=False)` + `429` pada `POST /api/agent/what-if` setelah cek target branch/ingredient)
+7. `backend/app/services/hitl_service.py` (sambungkan `acquire_agent_run_quota(..., commit=False)` pada `replan_stale_hitl_draft` setelah validasi draf stale, dan pada `_reject_and_schedule_replan` sebelum `UPDATE hitl_queue` sehingga penolakan ke-3 & error validasi bebas kuota/cooldown)
+8. `backend/app/routers/hitl.py` (deklarasikan respons `429: {"model": ErrorResponse}` pada `/replan` & `/reject`)
+9. `docs/api/openapi.json` (ekspor ulang otomatis via `python scripts/export_openapi.py`)
 
-### Scope OUT (Dilarang Disentuh pada Issue #23)
-- Seluruh `backend/`, `docs/api/openapi.json`, `frontend/package.json`, `frontend/src/App.tsx`, `frontend/src/context/DemoSessionContext.tsx`, `frontend/src/components/AppShell.tsx`, `frontend/src/components/ReadOnlyBanner.tsx`, `frontend/src/components/command/BranchHealthGrid.tsx`, `frontend/src/components/command/WhatIfSimulatorPanel.tsx`, serta halaman `/inventory`, `/logistics`, dan `/audit-logs`.
+### C. Berkas Tes Eksisting Dimodifikasi (6 File - Khusus Penyesuaian Fixture DB-Only & Cooldown)
+1. `backend/tests/conftest.py`:
+   - Tambah `def rollback(self) -> None: return None` pada `FailingSessionStub`.
+   - Ubah fixture `demo_headers(isolated_db_session)` agar memanggil `activate_demo_session(isolated_db_session)` sehingga token nyata tercatat di DB uji.
+   - Tambah `DemoSession` & `DailyQuotaUsage` pada pembersihan setup awal `isolated_db_session` (khusus isolasi tes, bukan di `seed.py`).
+2. `backend/tests/test_demo_and_branches.py`:
+   - Arahkan `test_demo_activate_and_status_lifecycle` dan `test_endpoints_align_with_openapi_baseline_schemas` ke DB uji terisolasi (`api_client` / `seeded_session_factory`) alih-alih tanpa DB override atau `_BranchSessionStub` yang tidak memiliki `add()`/`commit()`, serta tambal `"backend.app.demo_session.get_settings"` dengan `Settings(gemini_api_key="test-key")` di `test_demo_activate_and_status_lifecycle` (baris 149) agar asersi `replay_mode is False` konsisten di lokal maupun CI saat `GEMINI_API_KEY` kosong.
+3. `backend/tests/test_hitl_and_reset_api.py`:
+   - Ganti mutasi `demo_session._ACTIVE_SESSIONS[token] = 3` (baris 533) menjadi pembaruan kolom `DemoSession.runs_used = 3` + `DailyQuotaUsage` di `isolated_db_session`, serta tambahkan `app.dependency_overrides[require_demo_session]` pada tes unit `FailingRollbackSessionStub` agar tetap menguji `rollback()` di lapisan service.
+4. `backend/tests/test_downstream_execution_api.py`:
+   - Tambahkan `app.dependency_overrides[require_demo_session]` pada tes unit `FailingRollbackSessionStub` (baris 730) agar tetap menguji `rollback()` pada webhook service.
+5. `backend/tests/test_hitl_resilience_api.py`:
+   - Arahkan helper `_set_replay_settings` (baris 71-85) ke `"backend.app.demo_session.get_settings"` dengan `demo_cooldown_seconds=0` (dan hapus tambalan usang `"backend.app.services.hitl_service.get_settings"` yang tidak lagi diimpor `hitl_service.py`), tambahkan `demo_cooldown_seconds=0` pada `demo_session.get_settings` di `test_retry_resumes_from_db_checkpoint_after_in_memory_cache_cleared` (baris 736-760) agar `/reject` tepat setelah `what-if` tidak terkena `429`, dan perbaiki tes 503 (baris 943) agar memakai `app.dependency_overrides[require_demo_session]` alih-alih memanggil `/api/demo/activate` tanpa override DB.
+6. `backend/tests/test_agent_sse.py`:
+   - Arahkan ketujuh tambalan `get_settings` (baris `215, 269, 305, 351, 399, 483, 524`) ke `"backend.app.demo_session.get_settings"` (serta setel `demo_cooldown_seconds=0` pada baris `524` untuk 2 panggilan `what-if` berurutan di `test_sse_stream_disconnect_and_missing_master_data_do_not_stick_running`).
 
----
-
-## 5. Rencana Implementasi *Bottom-Up*
-
-> Analogi alur: kita lengkapi dulu **stempel warna & kamus tipe + kabel API `detail`** (`index.css`, `types/api.ts`, `lib/api.ts`), rakit **3 meja kerja modular** (`HitlEditForm`, `ManualOverrideDialog`, `HitlRejectForm`), pasangkan ke **papan Kartu HITL & panel *Thought Trace***, sambungkan ke **orkestrator linear `CommandPage.tsx`**, lalu kunci dengan **suite `Vitest` & uji visual Playwright Tier 4**.
-
-### Langkah 1 - Token CSS, Kontrak Tipe, & Klien API (`index.css`, `types/api.ts`, `lib/api.ts`)
-1. **`frontend/src/index.css`:** Daftarkan `--color-amber-100`, `--color-amber-600`, dan `--color-terracotta-600` pada `@theme inline`, lalu tambahkan `input[type="checkbox"]:not(:disabled)` dan `label[for]` ke `cursor: pointer` serta `input:disabled` ke `cursor: not-allowed`.
-2. **`frontend/src/types/api.ts`:**
-   - Tambahkan `detail?: Record<string, unknown> | null` pada `ErrorResponsePayload` dan cabang error `ApiResult<T>`.
-   - Tambahkan tipe 100% selaras `backend/app/schemas.py` & `docs/api/openapi.json`: `SupplierTier`, `SupplierResponse`, `AgentRunStatus`, `AgentRunStatusResponse`, `HitlEditApproveRequest`, `HitlRejectRequest`, `HitlRejectResponse`, `OverrideRiskReason`, `OverrideConfirmationDetail`, `PreflightStaleDetail`.
-3. **`frontend/src/lib/api.ts`:**
-   - Perluas `ApiError` menyimpan `readonly detail?: Record<string, unknown> | null`, perbarui `parseErrorResponse` untuk meneruskan `payload.detail` bila berbentuk objek non-null non-array, dan perbarui `parseErrorResult` agar menyertakan `detail: err.detail`.
-   - Tulis 2 helper *runtime type guard* defensif:
-     - `extractPreflightStaleDetail(detail, fallbackDraftId)` -> memvalidasi `reasons: string[]` secara aman.
-     - `extractOverrideConfirmationDetail(detail, fallbackDraftId)` -> memvalidasi `risk_reasons: OverrideRiskReason[]`, `original_total_cost_idr`, `new_total_cost_idr`, dan `max_consumable_qty`.
-   - Implementasikan 6 fungsi klien dengan `ACTION_TIMEOUT_MS` / `HEALTH_TIMEOUT_MS` & `buildAuthHeaders`:
-     - `fetchSuppliers(ingredientId?, baseUrl?)` -> `GET /api/suppliers?ingredient_id=...` (mengembalikan `ApiResult<SupplierResponse[]>`)
-     - `replanHitlDraft(draftId, sessionToken, baseUrl?)` -> `POST /api/hitl/{draft_id}/replan`
-     - `editAndApproveHitlDraft(draftId, payload, sessionToken, baseUrl?)` -> `POST /api/hitl/{draft_id}/edit-approve`
-     - `rejectHitlDraft(draftId, payload, sessionToken, baseUrl?)` -> `POST /api/hitl/{draft_id}/reject`
-     - `fetchAgentRunStatus(runId, baseUrl?)` -> `GET /api/agent/runs/{run_id}`
-     - `retryAgentRun(runId, sessionToken, baseUrl?)` -> `POST /api/agent/runs/{run_id}/retry`
-
-### Langkah 2 - 3 Sub-Komponen Modular (`HitlEditForm.tsx`, `ManualOverrideDialog.tsx`, `HitlRejectForm.tsx`)
-1. **`frontend/src/components/command/HitlEditForm.tsx`:**
-   - Menerima `draft`, `canMutate`, `isBusy`, `isSubmitting`, `serverError`, `submitBtnRef`, `onSubmitEdit(payload)`, `onOpenClosePermanently`, `onCancel`.
-   - State lokal: `transferQtyInput`, `poQtyInput`, `selectedSupplierId`, `validationError`, `suppliers: SupplierResponse[]`, `suppliersStatus` (`'loading' | 'ready' | 'error'`), `suppliersError`, dan `reloadNonce` untuk tombol *"Muat Ulang Daftar Pemasok"*.
-   - `useEffect` memanggil `fetchSuppliers(draft.ingredient_id)` dengan flag `let cancelled = false`; dropdown selalu diawali `<option value="">Pilih pemasok PO...</option>`, menampilkan `supplier.name`, `supplier.tier`, `formatIdr(supplier.unit_price_idr)`, `moq_qty`, dan `lead_time_hours` jam, serta menyertakan pemasok bawaan draf (`draft.proposed_supplier_id`) sebagai cadangan selama loading atau bila gagal.
-   - Validasi klien sebelum submit: non-negatif, `transfer + po > 0`, `po > 0 => selectedSupplierId !== ''`, dan bila `!draft.locked_batch_id` input transfer dikunci `0` (`disabled`) disertai catatan penjelasan.
-   - Jika `draft.reject_count >= 3`: tampilkan kotak info amber singkat + tombol sekunder **"Tutup Draf Permanen"** yang memanggil `onOpenClosePermanently()` (beralih ke `HitlRejectForm` dengan centang `close_permanently` aktif otomatis).
-2. **`frontend/src/components/command/ManualOverrideDialog.tsx`:**
-   - Mengadopsi pola aksesibilitas terbukti di `WhatIfSimulatorPanel.tsx`: `role="alertdialog"`, `aria-modal="true"`, `aria-labelledby`, *focus trap* `Tab`/`Shift+Tab` di antara tombol Batal & Konfirmasi, penutupan via `Escape` (jika `!isSubmitting`), dan pemulihan fokus ke `returnFocusRef.current` (dengan cek `isConnected && !disabled` setelah 1 tick).
-   - Menampilkan daftar `risk_reasons[]`, blok perbandingan 2 kolom **Biaya Awal** vs **Biaya Baru** + delta (`formatIdr`, `.ledger-tabular`), batas konsumsi aman (`formatQty`, bila `> 0`), error server bila percobaan ulang gagal, serta 2 tombol: **Batal** dan **Tetap Sahkan (Manual Override)** (`bg-danger-600 text-white`).
-3. **`frontend/src/components/command/HitlRejectForm.tsx`:**
-   - Menerima `draft`, `canMutate`, `isBusy`, `isSubmitting`, `serverError`, `initialClosePermanently`, `onSubmitReject(payload)`, `onCancel`.
-   - State lokal: `rejectReason`, `avoidSupplier`, `avoidSourceBranch`, `preferFastestLeadTime`, `closePermanently` (diinisialisasi dari `initialClosePermanently`), `validationError`.
-   - Menampilkan indikator sisa kesempatan (`draft.reject_count === 0` -> *"Sisa 2/2 kesempatan hitung ulang agen"*, `=== 1` -> *"Sisa 1/2 kesempatan hitung ulang agen"*, `>= 2` -> *"Batas 2/2 hitung ulang agen habis"*).
-   - Validasi klien: `rejectReason.trim().length < 3` atau `> 500` menampilkan `role="alert"` inline tanpa memanggil server.
-   - Saat `draft.reject_count < 2`: tampilkan 3 checkbox pilihan cepat koreksi (hanya merender opsi pemasok bila `draft.proposed_supplier_id` ada dan opsi cabang donor bila `draft.source_branch_id` ada).
-   - Saat `draft.reject_count >= 2`: sembunyikan 3 filter *re-plan* dan tampilkan checkbox *"Tutup draf ini secara permanen (tanpa membuat pesanan/transfer)"*; label tombol kirim menyesuaikan (*"Tutup Draf Permanen"* vs *"Lanjut ke Penyesuaian Manual"*).
-
-### Langkah 3 - Pembaruan `HitlDecisionCard.tsx` & `AgentThoughtTracePanel.tsx`
-1. **`frontend/src/components/command/HitlDecisionCard.tsx`:**
-   - Perluas `HitlStatusFilter` menjadi `'ALL' | 'PENDING_APPROVAL' | 'STALE_REPLAN_REQUIRED' | 'COMPLETED'` dengan 4 tab ringkas: `Semua (N)`, `Menunggu (N)`, `Hitung Ulang (N)`, dan `Selesai (N)` (mencakup `APPROVED`, `MANUAL_OVERRIDE`, `REJECTED`).
-   - Terima `activeHitlAction` (`'APPROVE' | 'EDIT' | 'REJECT' | 'REPLAN' | null`) dan `hitlActionError` tunggal dari `CommandPage` (`isBusy = activeHitlAction !== null`), serta kelola state lokal ringkas `cardMode: 'VIEW' | 'EDIT' | 'REJECT'`, `initialRejectClosePermanently`, dan `editSubmitBtnRef` (diteruskan ke `HitlEditForm` & `ManualOverrideDialog`). Reset `cardMode` ke `'VIEW'` setiap `activeDraft?.draft_id` berubah atau saat status bukan `PENDING_APPROVAL`.
-   - Saat `activeDraft.status === 'STALE_REPLAN_REQUIRED'`: tampilkan **banner terracotta** berisi daftar `staleReasons` (atau keterangan standar draf basi bila dimuat dari antrean) + tombol 1-klik **"Hitung Ulang Agen Sekarang"** (memanggil `onReplanDraft(activeDraft.draft_id)`).
-   - Saat `activeDraft.status === 'PENDING_APPROVAL'`:
-     - Pada mode `'VIEW'`: tampilkan 3 tombol aksi (`Sahkan Keputusan (Approve)` emerald, `Edit & Approve` amber outline/tinted, `Reject` crimson/neutral outline) + keterangan sisa hitung ulang agen (`Sisa X/2`) menggantikan catatan placeholder Epik 1.
-     - Pada mode `'EDIT'`: render `<HitlEditForm key={activeDraft.draft_id} ... />` (tombol *"Tutup Draf Permanen"* di dalamnya mengalihkan `cardMode = 'REJECT'` & `initialRejectClosePermanently = true`).
-     - Pada mode `'REJECT'`: render `<HitlRejectForm key={activeDraft.draft_id} ... />`.
-   - Render `ManualOverrideDialog` ketika `pendingOverride` cocok dengan `activeDraft.draft_id` (tampilkan `hitlActionError` di dalam dialog saat dialog terbuka; di luar dialog tampilkan di form aktif atau kartu).
-   - Tambahkan dukungan banner sukses khusus untuk `MANUAL_OVERRIDE` (menampilkan `audit_log_id`, `transfer_ticket_id`, `purchase_order_id`, `idempotency_key`) serta banner info bila draf baru ditutup permanen (`REJECTED`).
-2. **`frontend/src/components/command/AgentThoughtTracePanel.tsx`:**
-   - Tambahkan props opsional `canMutate`, `canRetry`, `isRetrying`, `checkpointStep`, dan `onRetryRun`.
-   - Pada blok `streamError`: tampilkan ringkasan posisi *checkpoint* tersimpan (jika `checkpointStep > 0`: *"Langkah 1-{checkpointStep} sudah tersimpan di database, siap lanjut dari langkah {checkpointStep + 1}."*; jika `0`: *"Belum ada langkah selesai; tombol Retry akan melanjutkan dari langkah 1."*) serta tombol **"Lanjutkan dari Checkpoint (Retry)"** (`disabled` saat `!canMutate || isStreaming || isRetrying || !canRetry`).
-
-### Langkah 4 - Orkestrasi Linear di `CommandPage.tsx`
-1. Tambahkan state terarah & ramping:
-   - `activeRunId`, `failedRunId`, `checkpointStep`, `isRetryingRun` + `activeRunIdRef`.
-   - `activeHitlAction: 'APPROVE' | 'EDIT' | 'REJECT' | 'REPLAN' | null`, `hitlActionError: string | null`, `staleReasonsByDraftId: Record<string, string[]>`, `pendingOverride: { draftId: string; payload: HitlEditApproveRequest; detail: OverrideConfirmationDetail } | null`, `rejectNotice: string | null`.
-2. Ekstrak 1 helper internal `startAgentStream(startData: AgentRunStartResponse, options?: { preservePreviousSteps?: boolean; scenarioCode?: WhatIfScenarioCode | null })`:
-   - Menutup stream lama, memperbarui `activeRunId` & `activeRunIdRef`, mereset `streamError` & `failedRunId`.
-   - Jika `preservePreviousSteps` bernilai `true` (khusus **Retry**): pertahankan entri `stepsByIndex` untuk `step_index <= startData.checkpoint_step` dan hapus hanya entri gagal di `step_index > startData.checkpoint_step`; jika `false`: kosongkan `stepsByIndex` ke `{}`.
-   - Di `onEvent`: perbarui `stepsByIndex` dan naikkan `checkpointStep` setiap menerima `COMPLETED` / `REPLAYED`.
-   - Di `onTerminal`: jika `FAILED`, set `failedRunId = startData.run_id`, hitung `checkpointStep` tertinggi yang selesai, dan set `streamError`; jika `INTERRUPTED_HITL`, bersihkan `failedRunId`, alihkan filter dari `'COMPLETED'` / `'STALE_REPLAN_REQUIRED'` ke `'ALL'` bila perlu, dan panggil `loadHitlQueue(event.draft_id)`.
-   - Di `onError` (putus jaringan SSE): jalankan sinkronisasi `await fetchAgentRunStatus(startData.run_id)` **sebelum** menurunkan `setIsStreaming(false)` & `setActiveScenario(null)` (selalu cek `isMountedRef.current && activeRunIdRef.current === startData.run_id`):
-     - `status === 'INTERRUPTED_HITL'`: pulihkan `events` ke `stepsByIndex`, bersihkan error & `failedRunId`, lalu muat `loadHitlQueue(draft_id)`.
-     - `status === 'FAILED'`: sinkronkan `events` & `checkpoint_step`, set `failedRunId = startData.run_id`, dan tampilkan `error_message` + tombol **Retry**.
-     - `status === 'RUNNING' | 'PENDING'` (cabang `else`): sinkronkan `events` & `checkpoint_step`, set `failedRunId = startData.run_id`, dan tampilkan pesan ramah bahwa aliran terputus saat agen masih memproses (siap coba lanjut/cek via *Retry*).
-     - Fetch status gagal (jaringan mati / mock lama 404): tampilkan pesan `onError` aman dan tetap aktifkan `failedRunId` memakai `checkpointStep` terakhir.
-3. Implementasikan handler aksi HITL & Retry:
-   - `handleApproveDraft`: bila `409 PREFLIGHT_STALE_REPLAN_REQUIRED`, simpan `extractPreflightStaleDetail` ke `staleReasonsByDraftId`, alihkan `statusFilter` dari `'PENDING_APPROVAL'` ke `'STALE_REPLAN_REQUIRED'`, perbarui status draf lokal & muat ulang antrean agar banner terracotta langsung tampak.
-   - `handleReplanDraft`: panggil `replanHitlDraft`, bersihkan `staleReasonsByDraftId`, dan langsung jalankan `startAgentStream(res.data)`.
-   - `handleEditApproveDraft(draftId, payload)`: panggil `editAndApproveHitlDraft`; jika `409 OVERRIDE_CONFIRMATION_REQUIRED`, buka `pendingOverride`; jika `409 PREFLIGHT_STALE_REPLAN_REQUIRED`, simpan `staleReasonsByDraftId`, tutup dialog, alihkan `statusFilter` ke `'STALE_REPLAN_REQUIRED'` bila sebelumnya `'PENDING_APPROVAL'`, dan muat ulang antrean; jika `200`, tutup dialog, perbarui draf & `approveResult`, alihkan filter bila sebelumnya `'PENDING_APPROVAL'`, dan panggil `retryBranches()`.
-   - `handleRejectDraft(draftId, payload)`: panggil `rejectHitlDraft`; jika `replan_run_id && stream_url` (ke-1/2), perbarui draf lama jadi `REJECTED`, tampilkan `rejectNotice`, dan jalankan `startAgentStream`; jika `manual_adjustment_required` (ke-3), perbarui draf (`reject_count: 3`) dan kembalikan sinyal ke `HitlDecisionCard` agar otomatis membuka `'EDIT'`; jika `close_permanently`, perbarui draf jadi `REJECTED`, alihkan `statusFilter` dari `'PENDING_APPROVAL'` ke `'ALL'`, dan tampilkan `rejectNotice`.
-   - `handleRetryRun`: panggil `retryAgentRun(failedRunId)`; jika `409 AGENT_RUN_NOT_RETRYABLE`, panggil `fetchAgentRunStatus(failedRunId)` agar otomatis pulih bila ternyata sudah `INTERRUPTED_HITL`; jika `202`, jalankan `startAgentStream(res.data, { preservePreviousSteps: true })`.
-   - `handleConfirmReset`: bersihkan juga seluruh state baru (`activeRunId`, `failedRunId`, `checkpointStep`, `activeHitlAction`, `hitlActionError`, `pendingOverride`, `staleReasonsByDraftId`, `rejectNotice`).
-
-### Langkah 5 - Tes Otomatis `Vitest` & Uji Visual Tier 4
-1. Ekstrak `frontend/src/__tests__/helpers/commandMock.ts` (memakai `SupplierResponse.unit_price_idr` yang cocok 100% dengan `GET /api/suppliers`) dan perbarui 2 assertion evolusi Epik 1 di `CommandCenter.test.tsx`.
-2. Tulis `frontend/src/__tests__/HitlResilience.test.tsx` (TDD Strict Red di `/project-tdd` sebelum `/project-execute`) yang menguji seluruh 4 *Invariant*:
-   - **Tes 1 (Edit & Approve Aman + Validasi Klien + `<option value="">` + Fallback Pemasok):** Buka form Edit, verifikasi harga `unit_price_idr` tampil benar (bukan `Rp 0`), uji draf dengan `proposed_po_qty = 0` & `proposed_supplier_id = null` memilih placeholder kosong lalu validasi wajib pemasok bekerja, uji fallback saat `GET /api/suppliers` gagal -> *"Muat Ulang Daftar Pemasok"*, uji draf tanpa `locked_batch_id` mengunci transfer `0`, lalu simpan ubahan aman -> `APPROVED` + refresh cabang.
-   - **Tes 2 (2-Langkah `MANUAL_OVERRIDE` & Pemulihan Fokus Dialog via Ref):** Submit angka berisiko -> `409 OVERRIDE_CONFIRMATION_REQUIRED` -> `role="alertdialog"` (`aria-modal="true"`) menampilkan `risk_reasons` & biaya awal vs baru -> tekan `Escape` menutup tanpa `POST` kedua dan mengembalikan fokus ke tombol *"Simpan & Sahkan Perubahan"* -> submit lagi lalu klik *"Tetap Sahkan (Manual Override)"* -> `POST` dengan `confirm_override: true` -> status `MANUAL_OVERRIDE` tampil di tab `Selesai`.
-   - **Tes 3 (*Reject* ke-1/ke-2 + 3 Pilihan Cepat -> SSE *Re-Plan*):** Uji validasi alasan `< 3` huruf (0 API call), pilih filter cepat koreksi, kirim -> `POST /reject` mengirim payload filter akurat & membuka stream SSE baru yang memuat draf hasil *re-plan*.
-   - **Tes 4 (*Reject* ke-3 -> Auto-Buka Edit Manual & Alur Tunggal *Tutup Draf Permanen*):** Pada draf `reject_count = 2`, kirim reject tanpa centang tutup -> 0 stream SSE baru & `HitlEditForm` otomatis terbuka dengan banner `reject_count >= 3`; klik *"Tutup Draf Permanen"* di form Edit selalu membuka `HitlRejectForm` dengan checkbox `close_permanently` sudah aktif, lalu kirim alasan -> status `REJECTED` dan tab `Menunggu` beralih otomatis ke `Semua` agar konfirmasi tetap terlihat.
-   - **Tes 5 (*Pre-Flight Stale* `409` dari Tab `Menunggu` -> Banner Terracotta -> 1-Klik `/replan`):** Saat berada di tab `Menunggu` lalu `Approve` atau `Edit & Approve` membalas `409 PREFLIGHT_STALE_REPLAN_REQUIRED`, tab otomatis berpindah ke `Hitung Ulang` menampilkan draf dengan banner terracotta & alasan basi; klik *"Hitung Ulang Agen Sekarang"* memanggil `/replan` dan mengalirkan SSE baru.
-   - **Tes 6 (*Retry* Checkpoint SSE + `onerror` 4-Status Sync `GET /runs/{id}` + `409` Auto-Sync):** Simulasikan langkah 1-2 `COMPLETED` dan langkah 3 `FAILED` -> panel SSE menampilkan info langkah 1-2 tersimpan + tombol *"Lanjutkan dari Checkpoint (Retry)"* -> klik *Retry* memanggil `/retry`, mempertahankan langkah 1-2 tetap `Selesai`, dan meneruskan langkah 3-5 hingga `INTERRUPTED_HITL`. Uji juga `onerror` jaringan yang pulih otomatis saat `GET /runs/{id}` membalas `INTERRUPTED_HITL` maupun status `RUNNING`.
-   - **Tes 7 (Pagar Akses Read-Only & Kepala Dapur + Anti *Stale Form State*):** Verifikasi tombol *Edit & Approve*, *Reject*, *Hitung Ulang Agen Sekarang*, dan *Retry* `disabled` pada mode *read-only* & *Kepala Dapur* (0 `POST`), serta verifikasi berpindah dari Draf A ke Draf B mereset mode form kembali ke `'VIEW'` tanpa bocor input.
+### D. Berkas Dilarang Disentuh
+- Seluruh `frontend/` (Fase 2 `E3-S1b`).
+- `backend/app/seed.py` (`RESET_DELETE_ORDER` tidak boleh menghapus `DemoSession` / `DailyQuotaUsage`).
 
 ---
 
-## 6. Checklist Verifikasi Akhir (DoD)
-- [ ] **Tier 1 (Type-Check & Static Analysis):** `npx tsc -p tsconfig.app.json --noEmit` di `frontend/` lulus `0` error dan `0` warning (`strict`, `noUnusedLocals`, `noUnusedParameters`, `noFallthroughCasesInSwitch`).
-- [ ] **Tier 2 (Automated Tests `Vitest`):** `npm test` di `frontend/` lulus 100% (`App.test.tsx`, `NavigationAndDemo.test.tsx`, `sse.test.ts`, `CommandCenter.test.tsx`, & `HitlResilience.test.tsx`).
-- [ ] **Tier 3 (Production Build):** `npm run build` (`vite build`) lulus Exit Code `0`.
-- [ ] **Tier 4 (Visual Regression & A11y Gate - Jalur 3):** Verifikasi Penpot (`/prototype`) + tangkapan layar penuh Playwright di `1280x680`, `768x680`, dan `375x667` (0 horizontal overflow, 4 tab + form *inline* + dialog merah + kotak *Retry* patuh token `DESIGN.md`, tombol mobile `>= 44px`, 0 em dash, dan `antislop` Delivery Gate PASS).
-- [ ] **Hygiene & Scope Guard:** 0 perubahan pada `backend/`, `docs/api/openapi.json`, `frontend/package.json`, `AppShell.tsx`, maupun file root `package.json`/`package-lock.json` yang tidak di-stage.
+## 5. Urutan Implementasi *Bottom-Up* (Profil `academic` - Linear & Konkret)
+
+### Tahap 1: Lapisan Model & Migrasi Database
+1. Tambahkan `Date` ke import SQLAlchemy di `backend/app/models.py`, lalu definisikan kelas ORM `DemoSession` dan `DailyQuotaUsage` dengan `CheckConstraint >= 0`.
+2. Buat `backend/migrations/versions/0003_add_demo_quota_tables.py` (`revision = "0003_add_demo_quota_tables"`, `down_revision = "0002_add_agent_runs"`) dengan fungsi `upgrade()` dan `downgrade()` yang bersih.
+
+### Tahap 2: Lapisan Konfigurasi & Skema Pydantic
+1. Di `backend/app/config.py`, tambahkan 3 field pada `Settings`:
+   - `demo_session_runs_limit: int = 5`
+   - `demo_daily_runs_limit: int = 40`
+   - `demo_cooldown_seconds: int = 10`
+2. Di `backend/app/schemas.py`, tambahkan `ReplayReason` dan field opsional `replay_reason` / `quota_status` pada `DemoStatusResponse`, `AgentRunStartResponse`, dan `HitlRejectResponse`.
+
+### Tahap 3: Lapisan Logika Penjaga Kuota (`backend/app/demo_session.py`)
+Tulis fungsi datar dan mudah dibaca (tanpa class abstrak atau Repository berlapis):
+1. **Helper Token, Waktu, & Status:**
+   - `_normalize_session_token(raw: str | None) -> str` (trim spasi tepi seragam untuk `is_demo_session_active`, `get_demo_status`, `acquire_agent_run_quota`, `require_demo_session`, dan `post_agent_what_if`).
+   - `WIB_TZ = timezone(timedelta(hours=7))`
+   - `_utc_now() -> datetime` & `_ensure_utc(dt: datetime) -> datetime`
+   - `get_today_wib(now: datetime | None = None) -> date`
+   - `compute_cooldown_remaining_seconds(last_triggered_at: datetime | None, now: datetime, cooldown_seconds: int) -> int` (mengembalikan `0` jika `cooldown_seconds <= 0` atau belum pernah dipicu; menghitung `elapsed = max(0.0, (now - _ensure_utc(last_triggered_at)).total_seconds())`, jika `remaining <= 0` kembalikan `0`, selain itu `max(1, math.ceil(remaining))`).
+   - `resolve_run_mode(session_runs_used: int, daily_runs_used: int, settings: Settings) -> tuple[AgentRunMode, ReplayReason | None]`
+   - `build_demo_status(*, session_active: bool, session_runs_used: int, daily_runs_used: int, cooldown_remaining_seconds: int, settings: Settings) -> DemoStatusResponse`
+2. **Operasi DB Persisten:**
+   - `is_demo_session_active(db: Session, session_token: str | None) -> bool`: helper ringan bersama untuk `require_demo_session` dan `post_agent_what_if`; menormalisasi token via `_normalize_session_token` lalu melakukan 1 lookup PK `db.get(DemoSession, token)` tanpa merakit objek `DemoStatusResponse` sia-sia (bungkus `SQLAlchemyError` -> `db.rollback()` + `ApiError(503, "DATABASE_UNAVAILABLE", ...)`).
+   - `activate_demo_session(db: Session, *, now: datetime | None = None) -> DemoActivateResponse`: buat baris `DemoSession(session_token=f"demo-{uuid.uuid4()}", runs_used=0, last_triggered_at=None)`, baca `daily_runs_used` hari WIB ini, `db.commit()`, dan kembalikan `DemoActivateResponse`. Bungkus `SQLAlchemyError` -> `db.rollback()` + `ApiError(503, "DATABASE_UNAVAILABLE", ...)`.
+   - `get_demo_status(session_token: str | None, db: Session, *, now: datetime | None = None) -> DemoStatusResponse`: normalisasi token via `_normalize_session_token`, selalu baca `daily_runs_used` hari WIB ini dari `daily_quota_usage`; jika token non-kosong ditemukan di `demo_sessions`, isi `session_active=True`, `runs_used`, dan `cooldown_remaining_seconds`; jika tidak, `session_active=False` namun tetap melaporkan `daily_runs_used`, `replay_mode`, dan `replay_reason` global. Bungkus `SQLAlchemyError` -> `db.rollback()` + `ApiError(503, ...)`.
+   - `QuotaDecision` (`@dataclass(frozen=True)`): `mode: AgentRunMode`, `replay_reason: ReplayReason | None`, `quota_status: DemoStatusResponse`.
+   - `_get_or_create_daily_quota(db: Session, quota_date_wib: date, now: datetime) -> DailyQuotaUsage`: cek `db.get(DailyQuotaUsage, quota_date_wib)`; jika belum ada, buat dalam `with db.begin_nested():` dengan fallback `IntegrityError` re-read agar aman pada pergantian hari.
+   - `acquire_agent_run_quota(db: Session, session_token: str, *, now: datetime | None = None, commit: bool = False) -> QuotaDecision`:
+     1. Normalisasi token via `_normalize_session_token` lalu ambil `DemoSession` dari DB (`db.get`); bila tidak ada -> `ApiError(401, "DEMO_SESSION_REQUIRED", ...)`.
+     2. Hitung `cooldown_remaining`; bila `> 0` -> `ApiError(429, "COOLDOWN_ACTIVE", message=f"Mohon tunggu {cooldown_remaining} detik lagi sebelum menjalankan evaluasi agen berikutnya.", detail={"retry_after_seconds": cooldown_remaining, "cooldown_seconds": settings.demo_cooldown_seconds})`.
+     3. Baca baris harian saat ini `daily = db.get(DailyQuotaUsage, today_wib)` (`daily_used = daily.live_runs_used if daily is not None else 0`) **tanpa** menulis baris baru dulu.
+     4. Panggil `resolve_run_mode(session.runs_used, daily_used, settings)`.
+     5. Setel `session.last_triggered_at = current_now`.
+     6. Jika `mode == "LIVE_GEMINI"`: bila `daily is None`, panggil `_get_or_create_daily_quota(db, today_wib, current_now)`; lalu `session.runs_used += 1`, `daily.live_runs_used += 1`, `daily.updated_at = current_now`, `daily_used = daily.live_runs_used`. *(Pada `REPLAY_MODE`, nol insert/update ke `daily_quota_usage`.)*
+     7. `db.flush()` (dan `db.commit()` hanya jika `commit=True`).
+     8. Kembalikan `QuotaDecision` dengan `quota_status` hasil `build_demo_status(...)` pasca-mutasi, menghitung `cooldown_remaining_seconds` secara konsisten lewat `compute_cooldown_remaining_seconds(session.last_triggered_at, current_now, settings.demo_cooldown_seconds)`.
+   - `clear_demo_sessions(db: Session | None = None) -> None`: jika `db is not None`, hapus baris `DemoSession` & `DailyQuotaUsage` (khusus utilitas tes); jika `db is None`, no-op aman untuk kompatibilitas fixture lama.
+
+### Tahap 4: Lapisan Dependency & Integrasi 3 Titik Pemicu
+1. `backend/app/dependencies.py`:
+   - `require_demo_session(db: Annotated[Session, Depends(get_db)], x_demo_session: Annotated[str | None, Header(alias="X-Demo-Session")] = None) -> str`:
+     - Normalisasi token via `_normalize_session_token(x_demo_session)`; jika kosong atau `not is_demo_session_active(db, token)` -> `ApiError(401, "DEMO_SESSION_REQUIRED", ...)`. (Kegagalan DB sudah ditangani ter-sanitasi `db.rollback()` + `503` oleh `is_demo_session_active`.)
+2. `backend/app/main.py`:
+   - `/api/demo/activate` & `/api/demo/status`: suntikkan `db: Annotated[Session, Depends(get_db)]`, deklarasikan `responses={503: {"model": ErrorResponse}}`.
+   - `POST /api/agent/what-if`: deklarasikan `429: {"model": ErrorResponse}`; normalisasi `token = _normalize_session_token(x_demo_session)` dan verifikasi via `is_demo_session_active(db, token)` (`401 UNAUTHORIZED_DEMO` jika tidak aktif), validasi `Branch` & `Ingredient` (`404`), lalu dalam blok `try` panggil `quota_decision = acquire_agent_run_quota(db=db, session_token=token, commit=False)` diikuti `create_agent_run(..., session_token=token, mode=quota_decision.mode, db=db, commit=True)` (1 transaksi atomik; tangkap `ApiError` untuk `db.rollback(); raise` agar `429` dirender oleh global handler, dan `SQLAlchemyError` -> `db.rollback()` + `503`). Kembalikan `AgentRunStartResponse` dengan `replay_reason` & `quota_status`.
+   - `POST /api/agent/runs/{run_id}/retry`: tidak berubah logika kuota -> tetap 100% gratis & bebas cooldown!
+3. `backend/app/services/hitl_service.py` & `backend/app/routers/hitl.py`:
+   - Hapus import usang `get_settings` dan penentuan `mode` manual di `_build_replan_context` (kembalikan `(replan_request, inherited_constraints)` saja; mode tunggal berasal dari `acquire_agent_run_quota`). Perbarui pula komentar usang `_ACTIVE_SESSIONS` pada `execute_demo_reset` (baris 1351) agar merujuk ke tabel `demo_sessions` & `daily_quota_usage`.
+   - Di `replan_stale_hitl_draft`: setelah validasi `draft is not None` & `draft.status == "STALE_REPLAN_REQUIRED"`, panggil `quota_decision = acquire_agent_run_quota(db=db, session_token=session_token, commit=False)` lalu `create_agent_run(..., mode=quota_decision.mode, db=db, commit=True)` dan kembalikan `AgentRunStartResponse` lengkap (`replay_reason`, `quota_status`).
+   - Di `_reject_and_schedule_replan`: panggil `quota_decision = acquire_agent_run_quota(db=db, session_token=session_token, commit=False)` **sebelum** `UPDATE hitl_queue`, lanjutkan `UPDATE`, `create_agent_run(..., commit=False)`, `AuditLog`, dan 1x `db.commit()`, lalu kembalikan `HitlRejectResponse` lengkap (`replay_reason`, `quota_status`).
+   - Di `_reject_at_replan_limit` (penolakan ke-3, baris 1218): tidak menyentuh `acquire_agent_run_quota` sama sekali (`replay_reason=None`, `quota_status=None`).
+   - Di `backend/app/routers/hitl.py`: tambahkan `429: {"model": ErrorResponse}` pada dekorator `/replan` dan `/reject`.
+
+### Tahap 5: Lapisan Tes Backend (`pytest` - Red Phase `/tdd` lalu Green `/execute`)
+1. Perbarui 6 berkas tes eksisting sesuai daftar *Blast Radius* Seksi 4C.
+2. Buat `backend/tests/test_quota_and_replay_api.py` dengan **10 kasus uji terukur (`T2`)**:
+   - **Tes 1 (Persistensi DB & Status Publik):** `GET /api/demo/status` tanpa header membaca `daily_runs_used` WIB aktual; aktivasi menulis baris nyata ke `demo_sessions`; sesi tetap valid meski modul di-reload (tanpa RAM state).
+   - **Tes 2 (Batas 5 Run/Sesi -> Auto-Replay `SESSION_LIMIT_REACHED`):** Jalankan 5 run `LIVE_GEMINI` (dengan jam uji melompat `+11s` antar run) -> `session_runs_used=5`, `daily_runs_used=5`, `replay_mode=True`, `replay_reason="SESSION_LIMIT_REACHED"`; run ke-6 sukses `202` dalam `REPLAY_MODE` (`0` panggilan Gemini, `session_runs_used` tetap `5`, `daily_runs_used` tetap `5`).
+   - **Tes 3 (Batas 40 Run/Hari WIB -> Auto-Replay `DAILY_LIMIT_REACHED`):** Isi `daily_quota_usage` hari WIB ini ke `39`, jalankan run ke-40 (`LIVE_GEMINI`, counter menjadi `40`), lalu sesi baru yang belum pernah run (`0/5`) memicu run ke-41 -> otomatis `REPLAY_MODE` dengan `replay_reason="DAILY_LIMIT_REACHED"` dan `GET /api/demo/status` publik ikut menampilkan `replay_mode=True` & `replay_reason="DAILY_LIMIT_REACHED"`.
+   - **Tes 4 (Pergantian Hari 00:00 WIB `UTC+7`):** Pada `2026-12-30 23:59:55 WIB` (`16:59:55 UTC`) kuota harian `40/40` -> `REPLAY_MODE`; saat jam uji maju ke `2026-12-31 00:00:05 WIB` (`17:00:05 UTC`), `GET /api/demo/status` otomatis melaporkan `daily_runs_used=0`, `replay_mode=False`, dan pemicu baru kembali berjalan `LIVE_GEMINI`.
+   - **Tes 5 (Prioritas `API_KEY_UNAVAILABLE`):** Saat `GEMINI_API_KEY=""`, pemicu berjalan `REPLAY_MODE` dengan `replay_reason="API_KEY_UNAVAILABLE"` tanpa memotong `session_runs_used` maupun `daily_runs_used`, tetapi tetap menyetel `last_triggered_at` untuk cooldown.
+   - **Tes 6 (Cooldown 10 Detik Seragam di Live & Replay + Pembulatan `ceil`):** Klik ke-2 di `T+3.2s` ditolak `429 COOLDOWN_ACTIVE` (`retry_after_seconds=7`); di `T+9.6s` ditolak `429` (`retry_after_seconds=1`, bukan `0`); di `T+10.0s` lolos `202`; perilaku `429` identik berlaku saat sudah di `REPLAY_MODE`, dan juga berlaku pada `/replan` serta `/reject` ke-1/ke-2 (tanpa mengubah status draf `PENDING_APPROVAL` saat `/reject` kena `429`).
+   - **Tes 7 (Bebas Error-Burn & Penolakan ke-3 Bebas Kuota/Cooldown):** Error `401`, `404` (`BRANCH_NOT_FOUND`), `422` (payload invalid), `409` (`/replan` non-stale), serta penolakan ke-3 (`reject_count == 2 -> 3`, mode penyesuaian manual) tidak memotong kuota dan tidak memicu atau terblokir oleh cooldown 10 detik.
+   - **Tes 8 (Retry Pemulihan Gratis):** Run `FAILED` pada `POST /api/agent/runs/{run_id}/retry` tetap sukses `202` di tengah cooldown `T+1s` sekalipun sesi sudah `5/5` dan harian `40/40`, dengan `0` penambahan counter.
+   - **Tes 9 (Ketahanan `POST /api/demo/reset` & Atomisitas Rollback):** Pasca-`POST /api/demo/reset`, 10 tabel simulasi kembali ke baseline sementara `demo_sessions` (`session_active=True`, `runs_used`, `last_triggered_at`) dan `daily_quota_usage` (`live_runs_used`) 100% utuh. Jika `create_agent_run` gagal (`SQLAlchemyError`), rollback membatalkan kenaikan kuota (`0` *ghost quota burn*).
+   - **Tes 10 (Sanitasi 503 & Kontrak OpenAPI):** Kegagalan DB pada `/api/demo/activate`, `/api/demo/status`, dan `require_demo_session` mengembalikan `503 DATABASE_UNAVAILABLE` tanpa kebocoran kredensial, serta `docs/api/openapi.json` memuat `replay_reason`, `quota_status`, `429`, dan `503`.
+
+### Tahap 6: Migrasi Neon, Ekspor OpenAPI, & Quality Gates
+1. Jalankan `alembic upgrade head` pada PostgreSQL Neon (dan verifikasi 12 tabel + revisi `0003_add_demo_quota_tables` via MCP PostgreSQL).
+2. Ekspor ulang kontrak: `python scripts/export_openapi.py`.
+3. Jalankan Tier 1-3 penuh: `ruff check backend`, `pytest backend/tests`, `python -m compileall backend/app`.
+
+---
+
+## 6. Sisi Gelap & Biaya Laten (*Trade-Off Disclosure*)
+- **Latensi Query Tambahan:** Setiap request mutasi terautentikasi menambah 1 lookup primary-key sangat ringan ke tabel `demo_sessions` (`O(1)` via PK index), dan setiap pemicu agen menambah 1 lookup PK ke `daily_quota_usage`. Beban ini sangat kecil (< 2 ms) dan jauh lebih aman dibanding menyimpan sesi di RAM container PaaS.
+- **Ketergantungan Migrasi Deploy:** Saat deploy ke Railway/Render, `alembic upgrade head` wajib dijalankan pada database Neon sebelum versi kode baru menerima trafik agar tabel `demo_sessions` & `daily_quota_usage` sudah tersedia.
+- **Beban Pemeliharaan Tes:** Penyesuaian 6 file tes eksisting di Tahap 5 adalah biaya satu kali agar seluruh suite tes jujur terhadap arsitektur DB-only tanpa menyisakan *dead memory mirror* di kode produksi.

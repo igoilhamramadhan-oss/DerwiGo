@@ -115,7 +115,7 @@
         "tags": [
           "Demo & Quota"
         ],
-        "summary": "Reset seluruh 9 tabel simulasi ke kondisi awal bersih + bersihkan agent runs (FR-03, RULE-12)",
+        "summary": "Reset seluruh 10 tabel simulasi ke kondisi awal bersih + bersihkan agent runs (FR-03, RULE-12)",
         "description": "Restore synthetic baseline atomically while keeping active demo session & quota intact.",
         "operationId": "resetDemoSimulation",
         "parameters": [
@@ -280,13 +280,173 @@
         }
       }
     },
+    "/api/agent/runs/{run_id}": {
+      "get": {
+        "tags": [
+          "AI Agent & SSE"
+        ],
+        "summary": "Status & checkpoint DB satu sesi eksekusi agen (mode read-only preview)",
+        "operationId": "getAgentRunStatus",
+        "parameters": [
+          {
+            "name": "run_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Run Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentRunStatusResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/agent/runs/{run_id}/retry": {
+      "post": {
+        "tags": [
+          "AI Agent & SSE"
+        ],
+        "summary": "Siapkan pemulihan Retry dari checkpoint DB terakhir untuk eksekusi agen FAILED (FR-10, RULE-10)",
+        "operationId": "retryAgentRun",
+        "parameters": [
+          {
+            "name": "run_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Run Id"
+            }
+          },
+          {
+            "name": "X-Demo-Session",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Demo-Session"
+            }
+          }
+        ],
+        "responses": {
+          "202": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentRunStartResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/agent/runs/{run_id}/stream": {
       "get": {
         "tags": [
           "AI Agent & SSE"
         ],
         "summary": "Aliran real-time Server-Sent Events (SSE) untuk Agent Thought Trace (5 Tool Calling)",
-        "description": "Stream deterministic 5-tool AgentTraceEvents (or replay buffered events safely).",
+        "description": "Stream deterministic 5-tool AgentTraceEvents (or resume/replay from DB checkpoint).",
         "operationId": "streamAgentThoughtTrace",
         "parameters": [
           {
@@ -327,6 +487,16 @@
               }
             },
             "description": "Conflict"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Service Unavailable"
           },
           "422": {
             "description": "Validation Error",
@@ -1812,7 +1982,7 @@
         "tags": [
           "HITL Approval"
         ],
-        "summary": "Sahkan draf HITL PENDING_APPROVAL + terbitkan tiket IN_TRANSIT & PO idempoten (FR-07, FR-09)",
+        "summary": "Validasi Pre-Flight 12 jam, sahkan draf HITL, & terbitkan tiket IN_TRANSIT + PO idempoten",
         "operationId": "approveHitlDraft",
         "parameters": [
           {
@@ -1922,6 +2092,340 @@
           }
         }
       }
+    },
+    "/api/hitl/{draft_id}/replan": {
+      "post": {
+        "tags": [
+          "HITL Approval"
+        ],
+        "summary": "Picu evaluasi ulang agen untuk draf berstatus STALE_REPLAN_REQUIRED (RULE-09)",
+        "operationId": "replanStaleHitlDraft",
+        "parameters": [
+          {
+            "name": "draft_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Draft Id"
+            }
+          },
+          {
+            "name": "X-Demo-Session",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Demo-Session"
+            }
+          }
+        ],
+        "responses": {
+          "202": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentRunStartResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        }
+      }
+    },
+    "/api/hitl/{draft_id}/edit-approve": {
+      "post": {
+        "tags": [
+          "HITL Approval"
+        ],
+        "summary": "Sesuaikan kuantitas/pemasok, evaluasi pagar risiko (MANUAL_OVERRIDE), & sahkan (FR-08, RULE-07)",
+        "operationId": "editAndApproveHitlDraft",
+        "parameters": [
+          {
+            "name": "draft_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Draft Id"
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "format": "uuid"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Idempotency-Key"
+            }
+          },
+          {
+            "name": "X-Demo-Session",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Demo-Session"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/HitlEditApproveRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HitlApproveResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        }
+      }
+    },
+    "/api/hitl/{draft_id}/reject": {
+      "post": {
+        "tags": [
+          "HITL Approval"
+        ],
+        "summary": "Tolak draf HITL dengan catatan koreksi & re-plan agen maks 2x sebelum mode manual (FR-08, RULE-08)",
+        "operationId": "rejectHitlDraft",
+        "parameters": [
+          {
+            "name": "draft_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Draft Id"
+            }
+          },
+          {
+            "name": "X-Demo-Session",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Demo-Session"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/HitlRejectRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HitlRejectResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        }
+      }
     }
   },
   "components": {
@@ -1960,6 +2464,180 @@
           "mode"
         ],
         "title": "AgentRunStartResponse"
+      },
+      "AgentRunStatusResponse": {
+        "properties": {
+          "run_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Run Id"
+          },
+          "scenario_code": {
+            "type": "string",
+            "title": "Scenario Code"
+          },
+          "mode": {
+            "type": "string",
+            "enum": [
+              "LIVE_GEMINI",
+              "REPLAY_MODE"
+            ],
+            "title": "Mode"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "PENDING",
+              "RUNNING",
+              "FAILED",
+              "INTERRUPTED_HITL"
+            ],
+            "title": "Status"
+          },
+          "checkpoint_step": {
+            "type": "integer",
+            "maximum": 5.0,
+            "minimum": 0.0,
+            "title": "Checkpoint Step"
+          },
+          "draft_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Draft Id"
+          },
+          "error_message": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Error Message"
+          },
+          "events": {
+            "items": {
+              "$ref": "#/components/schemas/AgentTraceEvent"
+            },
+            "type": "array",
+            "title": "Events"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Created At"
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Updated At"
+          }
+        },
+        "type": "object",
+        "required": [
+          "run_id",
+          "scenario_code",
+          "mode",
+          "status",
+          "checkpoint_step",
+          "events",
+          "created_at",
+          "updated_at"
+        ],
+        "title": "AgentRunStatusResponse"
+      },
+      "AgentTraceEvent": {
+        "properties": {
+          "run_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Run Id"
+          },
+          "step_index": {
+            "type": "integer",
+            "maximum": 5.0,
+            "minimum": 1.0,
+            "title": "Step Index"
+          },
+          "tool_name": {
+            "type": "string",
+            "enum": [
+              "audit_inventory_and_pos",
+              "evaluate_internal_transfer",
+              "compare_supplier_catalog",
+              "calculate_shelf_life_procurement",
+              "stage_operational_drafts"
+            ],
+            "title": "Tool Name"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "RUNNING",
+              "COMPLETED",
+              "FAILED",
+              "INTERRUPTED_HITL",
+              "REPLAYED"
+            ],
+            "title": "Status"
+          },
+          "summary": {
+            "type": "string",
+            "title": "Summary"
+          },
+          "tool_output": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Tool Output"
+          },
+          "draft_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Draft Id"
+          },
+          "replay_mode": {
+            "type": "boolean",
+            "title": "Replay Mode",
+            "default": false
+          },
+          "timestamp": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Timestamp"
+          }
+        },
+        "type": "object",
+        "required": [
+          "run_id",
+          "step_index",
+          "tool_name",
+          "status",
+          "summary",
+          "timestamp"
+        ],
+        "title": "AgentTraceEvent"
       },
       "BranchCreate": {
         "properties": {
@@ -2475,6 +3153,179 @@
           "created_at"
         ],
         "title": "HitlDraftResponse"
+      },
+      "HitlEditApproveRequest": {
+        "properties": {
+          "proposed_transfer_qty": {
+            "anyOf": [
+              {
+                "type": "number",
+                "maximum": 99999999.99,
+                "minimum": 0.0
+              },
+              {
+                "type": "string"
+              }
+            ],
+            "title": "Proposed Transfer Qty"
+          },
+          "proposed_po_qty": {
+            "anyOf": [
+              {
+                "type": "number",
+                "maximum": 99999999.99,
+                "minimum": 0.0
+              },
+              {
+                "type": "string"
+              }
+            ],
+            "title": "Proposed Po Qty"
+          },
+          "proposed_supplier_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 64
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Proposed Supplier Id"
+          },
+          "confirm_override": {
+            "type": "boolean",
+            "title": "Confirm Override",
+            "default": false
+          }
+        },
+        "type": "object",
+        "required": [
+          "proposed_transfer_qty",
+          "proposed_po_qty"
+        ],
+        "title": "HitlEditApproveRequest"
+      },
+      "HitlRejectRequest": {
+        "properties": {
+          "reject_reason": {
+            "type": "string",
+            "maxLength": 500,
+            "minLength": 3,
+            "title": "Reject Reason"
+          },
+          "close_permanently": {
+            "type": "boolean",
+            "title": "Close Permanently",
+            "default": false
+          },
+          "avoid_supplier_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 64
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Avoid Supplier Id"
+          },
+          "avoid_source_branch_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 64
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Avoid Source Branch Id"
+          },
+          "prefer_fastest_lead_time": {
+            "type": "boolean",
+            "title": "Prefer Fastest Lead Time",
+            "default": false
+          }
+        },
+        "type": "object",
+        "required": [
+          "reject_reason"
+        ],
+        "title": "HitlRejectRequest"
+      },
+      "HitlRejectResponse": {
+        "properties": {
+          "draft": {
+            "$ref": "#/components/schemas/HitlDraftResponse"
+          },
+          "audit_log_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Audit Log Id"
+          },
+          "reject_count": {
+            "type": "integer",
+            "title": "Reject Count"
+          },
+          "manual_adjustment_required": {
+            "type": "boolean",
+            "title": "Manual Adjustment Required"
+          },
+          "replan_run_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Replan Run Id"
+          },
+          "stream_url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Stream Url"
+          },
+          "mode": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "LIVE_GEMINI",
+                  "REPLAY_MODE"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Mode"
+          },
+          "message": {
+            "type": "string",
+            "title": "Message"
+          }
+        },
+        "type": "object",
+        "required": [
+          "draft",
+          "audit_log_id",
+          "reject_count",
+          "manual_adjustment_required",
+          "message"
+        ],
+        "title": "HitlRejectResponse"
       },
       "IngredientCreate": {
         "properties": {

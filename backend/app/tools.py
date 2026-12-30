@@ -27,6 +27,7 @@ MIN_TRANSFER_SHELF_LIFE_HOURS = CRITICAL_SHELF_LIFE_HOURS + TRANSFER_TRAVEL_HOUR
 SALES_LOOKBACK_HOURS = 24
 EXPIRING_SOON_THRESHOLD_HOURS = 36
 DEFAULT_SHELF_LIFE_HOURS = 48
+MAX_RECORDED_REJECT_COUNT = 3
 
 TWO_DP = Decimal("0.01")
 ZERO = Decimal("0.00")
@@ -128,6 +129,10 @@ class RunContext:
     overlay: ScenarioOverlay
     replay_mode: bool = False
     reject_feedback: str | None = None
+    initial_reject_count: int = 0
+    avoid_supplier_id: str | None = None
+    avoid_source_branch_id: str | None = None
+    prefer_fastest_lead_time: bool = False
 
     # Populated by Tool 1: audit_inventory_and_pos
     snapshot_timestamp: datetime | None = None
@@ -218,6 +223,27 @@ def _sum_recent_sales_by_branch(
     return totals
 
 
+def compute_branch_burn_rate_per_hour(
+    session: Session,
+    branch_id: str,
+    ingredient: Ingredient,
+    now: datetime,
+) -> tuple[Decimal, Decimal, str]:
+    """Compute base 24h demand & hourly burn rate (shared by Tool 1 and HITL risk check)."""
+    cutoff = now - timedelta(hours=SALES_LOOKBACK_HOURS)
+    sales_by_branch = _sum_recent_sales_by_branch(session, ingredient.id, cutoff)
+    target_sales_24h = sales_by_branch.get(branch_id, ZERO)
+    if target_sales_24h > ZERO:
+        burn_rate_source = "SALES_LOG_24H"
+        base_24h_demand = target_sales_24h
+    else:
+        burn_rate_source = "SAFETY_STOCK_FALLBACK"
+        base_24h_demand = ingredient.safety_stock_qty
+
+    base_burn_rate = base_24h_demand / Decimal(SALES_LOOKBACK_HOURS)
+    return base_24h_demand, base_burn_rate, burn_rate_source
+
+
 def audit_inventory_and_pos(session: Session, ctx: RunContext) -> dict[str, Any]:
     """Tool 1: Audit 24h POS burn rate, FEFO batches, and net deficit for target branch."""
     now = _utc_now()
@@ -269,20 +295,11 @@ def audit_inventory_and_pos(session: Session, ctx: RunContext) -> dict[str, Any]
             }
         )
 
-    cutoff = now - timedelta(hours=SALES_LOOKBACK_HOURS)
-    sales_by_branch = _sum_recent_sales_by_branch(
-        session, ctx.target_ingredient_id, cutoff
+    base_24h_demand, base_burn_rate, burn_rate_source = compute_branch_burn_rate_per_hour(
+        session, ctx.target_branch_id, ingredient, now
     )
-    target_sales_24h = sales_by_branch.get(ctx.target_branch_id, ZERO)
-
-    if target_sales_24h > ZERO:
-        ctx.burn_rate_source = "SALES_LOG_24H"
-        base_24h_demand = target_sales_24h
-    else:
-        ctx.burn_rate_source = "SAFETY_STOCK_FALLBACK"
-        base_24h_demand = ingredient.safety_stock_qty
-
-    ctx.base_burn_rate_per_hour = base_24h_demand / Decimal(SALES_LOOKBACK_HOURS)
+    ctx.burn_rate_source = burn_rate_source
+    ctx.base_burn_rate_per_hour = base_burn_rate
     ctx.effective_burn_rate_per_hour = (
         ctx.base_burn_rate_per_hour * ctx.demand_multiplier
     )
@@ -370,6 +387,11 @@ def evaluate_internal_transfer(session: Session, ctx: RunContext) -> dict[str, A
     for batch in donor_batches:
         if batch.remaining_qty <= ZERO:
             continue
+        if ctx.avoid_source_branch_id and batch.branch_id == ctx.avoid_source_branch_id:
+            rejected_reasons.append(
+                f"{batch.batch_id}: cabang donor {batch.branch_id} dikecualikan oleh koreksi Manajer"
+            )
+            continue
 
         hours_left = Decimal(
             str((_ensure_utc(batch.expires_at) - now).total_seconds() / 3600.0)
@@ -452,7 +474,9 @@ def compare_supplier_catalog(session: Session, ctx: RunContext) -> dict[str, Any
     offers: list[dict[str, Any]] = []
     for supplier in suppliers:
         effective_price = calculate_effective_unit_price(supplier, ingredient)
-        if supplier.tier in ctx.overlay.unavailable_tiers:
+        if ctx.avoid_supplier_id and supplier.id == ctx.avoid_supplier_id:
+            availability = "excluded"
+        elif supplier.tier in ctx.overlay.unavailable_tiers:
             availability = "unavailable"
         elif supplier.tier in ctx.overlay.delayed_tiers:
             availability = "delayed"
@@ -552,13 +576,22 @@ def calculate_shelf_life_procurement(
         if Decimal(str(offer["moq_qty"])) <= capped_target
     ]
     if fitting_offers:
-        chosen = min(
-            fitting_offers,
-            key=lambda offer: (
-                Decimal(str(offer["effective_unit_price_idr"])) * capped_target,
-                int(offer["lead_time_hours"]),
-            ),
-        )
+        if ctx.prefer_fastest_lead_time:
+            chosen = min(
+                fitting_offers,
+                key=lambda offer: (
+                    int(offer["lead_time_hours"]),
+                    Decimal(str(offer["effective_unit_price_idr"])) * capped_target,
+                ),
+            )
+        else:
+            chosen = min(
+                fitting_offers,
+                key=lambda offer: (
+                    Decimal(str(offer["effective_unit_price_idr"])) * capped_target,
+                    int(offer["lead_time_hours"]),
+                ),
+            )
         unit_price = Decimal(str(chosen["effective_unit_price_idr"]))
         ctx.proposed_supplier_id = str(chosen["supplier_id"])
         ctx.proposed_po_qty = capped_target
@@ -671,7 +704,7 @@ def stage_operational_drafts(
         proposed_po_qty=round_decimal(ctx.proposed_po_qty),
         estimated_po_cost_idr=round_decimal(ctx.estimated_po_cost_idr),
         waste_risk_warning=ctx.waste_risk_warning,
-        reject_count=0,
+        reject_count=min(max(ctx.initial_reject_count, 0), MAX_RECORDED_REJECT_COUNT),
         badges=badges,
         reasoning_summary=final_summary,
     )

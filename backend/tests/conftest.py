@@ -89,7 +89,7 @@ def _is_usable_test_db_url(raw_url: str) -> bool:
 
 
 def _create_sqlite_test_engine() -> Any:
-    """Create an isolated in-memory SQLite engine compatible with DerwiGo's 9 ORM tables.
+    """Create an isolated in-memory SQLite engine compatible with DerwiGo's 10 ORM tables.
 
     Dipakai otomatis sebagai fallback lokal/offline saat `TEST_DATABASE_URL` belum diisi
     (atau masih berisi placeholder `TEST_HOST` dari `.env.example`).
@@ -180,6 +180,7 @@ def isolated_db_session() -> Generator[Any, None, None]:
     from backend.app.config import get_settings, normalize_database_url
     from backend.app.database import Base
     from backend.app.models import (
+        AgentRun,
         AuditLog,
         Batch,
         Branch,
@@ -217,6 +218,7 @@ def isolated_db_session() -> Generator[Any, None, None]:
     try:
         # Bersihkan seluruh baris di dalam transaksi induk agar timestamp seeder selalu segar
         for model in (
+            AgentRun,
             AuditLog,
             PurchaseOrder,
             TransferTicket,

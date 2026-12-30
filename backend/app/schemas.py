@@ -33,6 +33,7 @@ WhatIfScenarioCode = Literal[
     "CUSTOM",
 ]
 AgentRunMode = Literal["LIVE_GEMINI", "REPLAY_MODE"]
+AgentRunStatus = Literal["PENDING", "RUNNING", "FAILED", "INTERRUPTED_HITL"]
 AgentToolName = Literal[
     "audit_inventory_and_pos",
     "evaluate_internal_transfer",
@@ -319,6 +320,19 @@ class AgentTraceEvent(BaseModel):
     timestamp: datetime
 
 
+class AgentRunStatusResponse(BaseModel):
+    run_id: uuid.UUID
+    scenario_code: str
+    mode: AgentRunMode
+    status: AgentRunStatus
+    checkpoint_step: int = Field(ge=0, le=5)
+    draft_id: uuid.UUID | None = None
+    error_message: str | None = None
+    events: list[AgentTraceEvent]
+    created_at: datetime
+    updated_at: datetime
+
+
 # ---------------------------------------------------------------------------
 # HITL Queue, Basic Approve, & Full Demo Reset (E1-S4a — FR-03, FR-07, RULE-06, RULE-12)
 # ---------------------------------------------------------------------------
@@ -360,6 +374,67 @@ class HitlApproveResponse(BaseModel):
     purchase_order_id: uuid.UUID | None = None
     idempotency_key: uuid.UUID | None = None
     duplicate_prevented: bool = False
+
+
+class HitlEditApproveRequest(BaseModel):
+    model_config = ConfigDict(str_strip_whitespace=True)
+
+    proposed_transfer_qty: Decimal = Field(
+        ge=Decimal("0.00"),
+        le=Decimal("99999999.99"),
+        decimal_places=2,
+    )
+    proposed_po_qty: Decimal = Field(
+        ge=Decimal("0.00"),
+        le=Decimal("99999999.99"),
+        decimal_places=2,
+    )
+    proposed_supplier_id: str | None = Field(default=None, max_length=64)
+    confirm_override: bool = False
+
+    @field_validator("proposed_supplier_id", mode="before")
+    @classmethod
+    def _normalize_supplier_id(cls, value: Any) -> Any:
+        return _empty_str_to_none(value)
+
+    @model_validator(mode="after")
+    def _validate_non_empty_plan(self) -> HitlEditApproveRequest:
+        if self.proposed_transfer_qty + self.proposed_po_qty <= Decimal("0.00"):
+            raise ValueError(
+                "Minimal salah satu dari proposed_transfer_qty atau proposed_po_qty "
+                "harus lebih dari 0."
+            )
+        if self.proposed_po_qty > Decimal("0.00") and not self.proposed_supplier_id:
+            raise ValueError(
+                "proposed_supplier_id wajib diisi ketika proposed_po_qty lebih dari 0."
+            )
+        return self
+
+
+class HitlRejectRequest(BaseModel):
+    model_config = ConfigDict(str_strip_whitespace=True)
+
+    reject_reason: str = Field(min_length=3, max_length=500)
+    close_permanently: bool = False
+    avoid_supplier_id: str | None = Field(default=None, max_length=64)
+    avoid_source_branch_id: str | None = Field(default=None, max_length=64)
+    prefer_fastest_lead_time: bool = False
+
+    @field_validator("avoid_supplier_id", "avoid_source_branch_id", mode="before")
+    @classmethod
+    def _normalize_optional_ids(cls, value: Any) -> Any:
+        return _empty_str_to_none(value)
+
+
+class HitlRejectResponse(BaseModel):
+    draft: HitlDraftResponse
+    audit_log_id: uuid.UUID
+    reject_count: int
+    manual_adjustment_required: bool
+    replan_run_id: uuid.UUID | None = None
+    stream_url: str | None = None
+    mode: AgentRunMode | None = None
+    message: str
 
 
 # ---------------------------------------------------------------------------

@@ -1,4 +1,4 @@
-"""SQLAlchemy 2.0 ORM models for DerwiGo's 9 core PostgreSQL tables.
+"""SQLAlchemy 2.0 ORM models for DerwiGo's 10 PostgreSQL tables (9 core tables + agent_runs).
 
 Primary key convention (locked in /design-review #1):
 - Readable String(64) slugs for master entities and FEFO batch_id
@@ -394,5 +394,56 @@ class AuditLog(Base):
     # Named metadata_json to avoid colliding with SQLAlchemy DeclarativeBase.metadata
     metadata_json: Mapped[dict[str, Any] | None] = mapped_column(JSONB, nullable=True)
     created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+
+
+class AgentRun(Base):
+    __tablename__ = "agent_runs"
+    __table_args__ = (
+        CheckConstraint(
+            "mode IN ('LIVE_GEMINI', 'REPLAY_MODE')",
+            name="ck_agent_runs_valid_mode",
+        ),
+        CheckConstraint(
+            "status IN ('PENDING', 'RUNNING', 'FAILED', 'INTERRUPTED_HITL')",
+            name="ck_agent_runs_valid_status",
+        ),
+        CheckConstraint(
+            "checkpoint_step BETWEEN 0 AND 5",
+            name="ck_agent_runs_checkpoint_range",
+        ),
+        Index("ix_agent_runs_status", "status"),
+    )
+
+    run_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), primary_key=True, default=uuid.uuid4
+    )
+    session_token: Mapped[str] = mapped_column(String(128), nullable=False)
+    scenario_code: Mapped[str] = mapped_column(String(64), nullable=False)
+    request_json: Mapped[dict[str, Any]] = mapped_column(
+        JSONB, nullable=False, server_default=text("'{}'::jsonb")
+    )
+    mode: Mapped[str] = mapped_column(String(24), nullable=False)
+    status: Mapped[str] = mapped_column(String(24), nullable=False)
+    checkpoint_step: Mapped[int] = mapped_column(
+        Integer, nullable=False, server_default=text("0")
+    )
+    context_json: Mapped[dict[str, Any]] = mapped_column(
+        JSONB, nullable=False, server_default=text("'{}'::jsonb")
+    )
+    events_json: Mapped[list[dict[str, Any]]] = mapped_column(
+        JSONB, nullable=False, server_default=text("'[]'::jsonb")
+    )
+    draft_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("hitl_queue.draft_id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    error_message: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+    updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=func.now()
     )

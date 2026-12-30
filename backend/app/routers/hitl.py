@@ -1,4 +1,4 @@
-"""Thin FastAPI router for HITL Decision Queue & Basic Approval (E1-S4a)."""
+"""Thin FastAPI router for HITL Decision Queue, Pre-Flight, Edit/Override, & Reject."""
 
 from __future__ import annotations
 
@@ -11,9 +11,13 @@ from sqlalchemy.orm import Session
 from backend.app.database import get_db
 from backend.app.dependencies import require_demo_session
 from backend.app.schemas import (
+    AgentRunStartResponse,
     ErrorResponse,
     HitlApproveResponse,
     HitlDraftResponse,
+    HitlEditApproveRequest,
+    HitlRejectRequest,
+    HitlRejectResponse,
     OptionalHitlStatus,
 )
 from backend.app.services import hitl_service
@@ -68,7 +72,7 @@ def get_hitl_draft_endpoint(
         422: {"model": ErrorResponse},
         503: {"model": ErrorResponse},
     },
-    summary="Sahkan draf HITL PENDING_APPROVAL + terbitkan tiket IN_TRANSIT & PO idempoten (FR-07, FR-09)",
+    summary="Validasi Pre-Flight 12 jam, sahkan draf HITL, & terbitkan tiket IN_TRANSIT + PO idempoten",
 )
 def approve_hitl_draft_endpoint(
     draft_id: uuid.UUID,
@@ -82,4 +86,88 @@ def approve_hitl_draft_endpoint(
         db=db,
         draft_id=draft_id,
         idempotency_key=idempotency_key,
+    )
+
+
+@router.post(
+    "/{draft_id}/replan",
+    operation_id="replanStaleHitlDraft",
+    status_code=202,
+    response_model=AgentRunStartResponse,
+    responses={
+        401: {"model": ErrorResponse},
+        404: {"model": ErrorResponse},
+        409: {"model": ErrorResponse},
+        422: {"model": ErrorResponse},
+        503: {"model": ErrorResponse},
+    },
+    summary="Picu evaluasi ulang agen untuk draf berstatus STALE_REPLAN_REQUIRED (RULE-09)",
+)
+def replan_stale_hitl_draft_endpoint(
+    draft_id: uuid.UUID,
+    db: Annotated[Session, Depends(get_db)],
+    session_token: Annotated[str, Depends(require_demo_session)],
+) -> AgentRunStartResponse:
+    return hitl_service.replan_stale_hitl_draft(
+        db=db,
+        draft_id=draft_id,
+        session_token=session_token,
+    )
+
+
+@router.post(
+    "/{draft_id}/edit-approve",
+    operation_id="editAndApproveHitlDraft",
+    response_model=HitlApproveResponse,
+    dependencies=[Depends(require_demo_session)],
+    responses={
+        401: {"model": ErrorResponse},
+        404: {"model": ErrorResponse},
+        409: {"model": ErrorResponse},
+        422: {"model": ErrorResponse},
+        503: {"model": ErrorResponse},
+    },
+    summary="Sesuaikan kuantitas/pemasok, evaluasi pagar risiko (MANUAL_OVERRIDE), & sahkan (FR-08, RULE-07)",
+)
+def edit_and_approve_hitl_draft_endpoint(
+    draft_id: uuid.UUID,
+    payload: HitlEditApproveRequest,
+    db: Annotated[Session, Depends(get_db)],
+    idempotency_key: Annotated[
+        uuid.UUID | None,
+        Header(alias="Idempotency-Key"),
+    ] = None,
+) -> HitlApproveResponse:
+    return hitl_service.edit_and_approve_hitl_draft(
+        db=db,
+        draft_id=draft_id,
+        payload=payload,
+        idempotency_key=idempotency_key,
+    )
+
+
+@router.post(
+    "/{draft_id}/reject",
+    operation_id="rejectHitlDraft",
+    response_model=HitlRejectResponse,
+    responses={
+        401: {"model": ErrorResponse},
+        404: {"model": ErrorResponse},
+        409: {"model": ErrorResponse},
+        422: {"model": ErrorResponse},
+        503: {"model": ErrorResponse},
+    },
+    summary="Tolak draf HITL dengan catatan koreksi & re-plan agen maks 2x sebelum mode manual (FR-08, RULE-08)",
+)
+def reject_hitl_draft_endpoint(
+    draft_id: uuid.UUID,
+    payload: HitlRejectRequest,
+    db: Annotated[Session, Depends(get_db)],
+    session_token: Annotated[str, Depends(require_demo_session)],
+) -> HitlRejectResponse:
+    return hitl_service.reject_hitl_draft(
+        db=db,
+        draft_id=draft_id,
+        payload=payload,
+        session_token=session_token,
     )

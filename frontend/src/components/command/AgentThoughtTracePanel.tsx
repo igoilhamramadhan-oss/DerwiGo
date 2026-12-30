@@ -88,6 +88,21 @@ interface AgentThoughtTracePanelProps {
   isStreaming: boolean;
   stepsByIndex: Partial<Record<number, AgentTraceEvent>>;
   streamError: string | null;
+  canMutate?: boolean;
+  canRetry?: boolean;
+  isRetrying?: boolean;
+  checkpointStep?: number;
+  onRetryRun?: () => Promise<void>;
+}
+
+function buildCheckpointHint(checkpointStep: number): string {
+  if (checkpointStep === 1) {
+    return 'Checkpoint tersimpan: langkah 1 aman, siap lanjut dari langkah 2.';
+  }
+  if (checkpointStep > 1 && checkpointStep < AGENT_STEPS.length) {
+    return `Checkpoint tersimpan: langkah 1-${checkpointStep} aman, siap lanjut dari langkah ${checkpointStep + 1}.`;
+  }
+  return 'Belum ada langkah selesai; tombol Retry akan melanjutkan dari langkah 1.';
 }
 
 export function AgentThoughtTracePanel({
@@ -96,6 +111,11 @@ export function AgentThoughtTracePanel({
   isStreaming,
   stepsByIndex,
   streamError,
+  canMutate = false,
+  canRetry = false,
+  isRetrying = false,
+  checkpointStep = 0,
+  onRetryRun,
 }: AgentThoughtTracePanelProps) {
   const hasAnyEvent = Object.keys(stepsByIndex).length > 0;
   const showReplayBadge = replayActive || runMode === 'REPLAY_MODE';
@@ -140,9 +160,30 @@ export function AgentThoughtTracePanel({
       {streamError && (
         <div
           role="alert"
-          className="mt-3 rounded-md border border-danger-200 bg-danger-50 px-3 py-2.5 text-xs font-medium text-danger-700"
+          className="mt-3 space-y-2 rounded-md border border-danger-200 bg-danger-50 p-3 text-xs text-danger-700"
         >
-          {streamError}
+          <p className="font-semibold">{streamError}</p>
+
+          {canRetry && (
+            <>
+              <p className="ledger-tabular font-mono text-[11px] font-semibold">
+                {buildCheckpointHint(checkpointStep)}
+              </p>
+              <button
+                type="button"
+                disabled={!canMutate || isStreaming || isRetrying}
+                onClick={() => void onRetryRun?.()}
+                className="ledger-focus-ring inline-flex min-h-11 w-full items-center justify-center rounded-md bg-danger-600 px-3.5 text-xs font-semibold text-white transition-colors hover:bg-danger-700 disabled:opacity-55 sm:min-h-10"
+              >
+                {isRetrying ? 'Melanjutkan dari checkpoint...' : 'Lanjutkan dari Checkpoint (Retry)'}
+              </button>
+              {!canMutate && (
+                <p className="text-[11px] text-danger-700">
+                  Aktifkan Sesi Demo sebagai Manajer Operasional untuk melanjutkan dari checkpoint.
+                </p>
+              )}
+            </>
+          )}
         </div>
       )}
 
@@ -175,7 +216,9 @@ export function AgentThoughtTracePanel({
               <div className="mt-1.5 flex items-center justify-between gap-2 font-mono text-[11px] text-text-muted">
                 <span className="min-w-0 truncate">{event ? event.tool_name : slot.toolName}</span>
                 {event && (
-                  <span className="ledger-tabular shrink-0">{formatTimestampShort(event.timestamp)}</span>
+                  <span className="ledger-tabular shrink-0">
+                    {formatTimestampShort(event.timestamp)}
+                  </span>
                 )}
               </div>
             </li>

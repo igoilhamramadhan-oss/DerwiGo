@@ -1,5 +1,6 @@
 import type {
   AgentRunStartResponse,
+  AgentRunStatusResponse,
   AgentTraceEvent,
   ApiResult,
   BranchSummary,
@@ -11,7 +12,14 @@ import type {
   HealthResponse,
   HitlApproveResponse,
   HitlDraftResponse,
+  HitlEditApproveRequest,
+  HitlRejectRequest,
+  HitlRejectResponse,
   HitlStatus,
+  OverrideConfirmationDetail,
+  OverrideRiskReason,
+  PreflightStaleDetail,
+  SupplierResponse,
   WhatIfRequest,
 } from '../types/api';
 
@@ -188,13 +196,24 @@ export async function fetchDemoStatus(
 export class ApiError extends Error {
   readonly status: number;
   readonly code: string;
+  readonly detail?: Record<string, unknown> | null;
 
-  constructor(status: number, code: string, message: string) {
+  constructor(
+    status: number,
+    code: string,
+    message: string,
+    detail?: Record<string, unknown> | null,
+  ) {
     super(message);
     this.name = 'ApiError';
     this.status = status;
     this.code = code;
+    this.detail = detail;
   }
+}
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
 export async function parseErrorResponse(
@@ -211,6 +230,7 @@ export async function parseErrorResponse(
           response.status,
           typeof payload.code === 'string' ? payload.code : `HTTP_${response.status}`,
           payload.message,
+          isPlainRecord(payload.detail) ? payload.detail : null,
         );
       }
     } catch {
@@ -224,13 +244,76 @@ export async function parseErrorResponse(
 async function parseErrorResult(
   response: Response,
   fallbackMessage: string,
-): Promise<{ ok: false; code?: string; status: number; message: string }> {
+): Promise<{
+  ok: false;
+  code?: string;
+  status: number;
+  message: string;
+  detail?: Record<string, unknown> | null;
+}> {
   const err = await parseErrorResponse(response, fallbackMessage);
   return {
     ok: false,
     code: err.code,
     status: err.status,
     message: err.message,
+    detail: err.detail ?? null,
+  };
+}
+
+export function extractPreflightStaleDetail(
+  detail: Record<string, unknown> | null | undefined,
+  fallbackDraftId: string,
+): PreflightStaleDetail {
+  const rawReasons = isPlainRecord(detail) && Array.isArray(detail.reasons) ? detail.reasons : [];
+  const reasons = rawReasons.filter((item): item is string => typeof item === 'string' && item.trim().length > 0);
+  const draftId =
+    isPlainRecord(detail) && typeof detail.draft_id === 'string' ? detail.draft_id : fallbackDraftId;
+
+  return {
+    draft_id: draftId,
+    status: 'STALE_REPLAN_REQUIRED',
+    reasons,
+  };
+}
+
+export function extractOverrideConfirmationDetail(
+  detail: Record<string, unknown> | null | undefined,
+  fallbackDraftId: string,
+): OverrideConfirmationDetail {
+  const rawRisks = isPlainRecord(detail) && Array.isArray(detail.risk_reasons) ? detail.risk_reasons : [];
+  const riskReasons: OverrideRiskReason[] = [];
+  for (const item of rawRisks) {
+    if (
+      isPlainRecord(item) &&
+      typeof item.code === 'string' &&
+      typeof item.message === 'string'
+    ) {
+      riskReasons.push({ code: item.code, message: item.message });
+    }
+  }
+
+  const originalCost =
+    isPlainRecord(detail) && typeof detail.original_total_cost_idr === 'number'
+      ? detail.original_total_cost_idr
+      : 0;
+  const newCost =
+    isPlainRecord(detail) && typeof detail.new_total_cost_idr === 'number'
+      ? detail.new_total_cost_idr
+      : 0;
+  const maxConsumable =
+    isPlainRecord(detail) && typeof detail.max_consumable_qty === 'number'
+      ? detail.max_consumable_qty
+      : null;
+  const draftId =
+    isPlainRecord(detail) && typeof detail.draft_id === 'string' ? detail.draft_id : fallbackDraftId;
+
+  return {
+    draft_id: draftId,
+    risk_reasons: riskReasons,
+    original_total_cost_idr: originalCost,
+    new_total_cost_idr: newCost,
+    max_consumable_qty: maxConsumable,
   };
 }
 
@@ -351,6 +434,223 @@ export async function approveHitlDraft(
     return {
       ok: false,
       message: 'Koneksi ke server terputus saat mengesahkan keputusan HITL.',
+    };
+  }
+}
+
+export async function fetchSuppliers(
+  ingredientId?: string | null,
+  baseUrl: string = getApiBaseUrl(),
+): Promise<ApiResult<SupplierResponse[]>> {
+  const query = ingredientId ? `?ingredient_id=${encodeURIComponent(ingredientId)}` : '';
+  try {
+    const response = await requestWithTimeout(
+      `${getApiBaseUrl(baseUrl)}/api/suppliers${query}`,
+      {
+        method: 'GET',
+        headers: { Accept: 'application/json' },
+      },
+      HEALTH_TIMEOUT_MS,
+    );
+
+    if (!response.ok) {
+      return parseErrorResult(response, 'Daftar pemasok gagal dimuat dari server.');
+    }
+
+    const payload = (await response.json()) as unknown;
+    if (!Array.isArray(payload)) {
+      return { ok: false, message: 'Format daftar pemasok dari server tidak valid.' };
+    }
+
+    return { ok: true, data: payload as SupplierResponse[] };
+  } catch (error) {
+    if (error instanceof DOMException && error.name === 'AbortError') {
+      return {
+        ok: false,
+        message: 'Daftar pemasok belum merespons dalam 8 detik. Coba muat ulang.',
+      };
+    }
+    return {
+      ok: false,
+      message: 'Tidak dapat memuat daftar pemasok. Periksa koneksi backend lalu coba lagi.',
+    };
+  }
+}
+
+export async function replanHitlDraft(
+  draftId: string,
+  sessionToken: string | null,
+  baseUrl: string = getApiBaseUrl(),
+): Promise<ApiResult<AgentRunStartResponse>> {
+  try {
+    const response = await requestWithTimeout(
+      `${getApiBaseUrl(baseUrl)}/api/hitl/${encodeURIComponent(draftId)}/replan`,
+      {
+        method: 'POST',
+        headers: buildAuthHeaders(sessionToken, false),
+      },
+      ACTION_TIMEOUT_MS,
+    );
+
+    if (!response.ok) {
+      return parseErrorResult(response, 'Gagal memulai perhitungan ulang agen. Silakan coba lagi.');
+    }
+
+    const payload = (await response.json()) as AgentRunStartResponse;
+    return { ok: true, data: payload };
+  } catch (error) {
+    if (error instanceof DOMException && error.name === 'AbortError') {
+      return {
+        ok: false,
+        message: 'Permintaan hitung ulang melewati batas waktu 15 detik. Silakan coba lagi.',
+      };
+    }
+    return {
+      ok: false,
+      message: 'Koneksi ke server terputus saat memulai perhitungan ulang agen.',
+    };
+  }
+}
+
+export async function editAndApproveHitlDraft(
+  draftId: string,
+  request: HitlEditApproveRequest,
+  sessionToken: string | null,
+  baseUrl: string = getApiBaseUrl(),
+): Promise<ApiResult<HitlApproveResponse>> {
+  try {
+    const response = await requestWithTimeout(
+      `${getApiBaseUrl(baseUrl)}/api/hitl/${encodeURIComponent(draftId)}/edit-approve`,
+      {
+        method: 'POST',
+        headers: buildAuthHeaders(sessionToken, true),
+        body: JSON.stringify(request),
+      },
+      ACTION_TIMEOUT_MS,
+    );
+
+    if (!response.ok) {
+      return parseErrorResult(response, 'Gagal menyimpan perubahan draf HITL. Silakan coba lagi.');
+    }
+
+    const payload = (await response.json()) as HitlApproveResponse;
+    return { ok: true, data: payload };
+  } catch (error) {
+    if (error instanceof DOMException && error.name === 'AbortError') {
+      return {
+        ok: false,
+        message: 'Penyimpanan perubahan melewati batas waktu 15 detik. Muat ulang antrean untuk mengecek status.',
+      };
+    }
+    return {
+      ok: false,
+      message: 'Koneksi ke server terputus saat menyimpan perubahan draf HITL.',
+    };
+  }
+}
+
+export async function rejectHitlDraft(
+  draftId: string,
+  request: HitlRejectRequest,
+  sessionToken: string | null,
+  baseUrl: string = getApiBaseUrl(),
+): Promise<ApiResult<HitlRejectResponse>> {
+  try {
+    const response = await requestWithTimeout(
+      `${getApiBaseUrl(baseUrl)}/api/hitl/${encodeURIComponent(draftId)}/reject`,
+      {
+        method: 'POST',
+        headers: buildAuthHeaders(sessionToken, true),
+        body: JSON.stringify(request),
+      },
+      ACTION_TIMEOUT_MS,
+    );
+
+    if (!response.ok) {
+      return parseErrorResult(response, 'Gagal mengirim penolakan draf HITL. Silakan coba lagi.');
+    }
+
+    const payload = (await response.json()) as HitlRejectResponse;
+    return { ok: true, data: payload };
+  } catch (error) {
+    if (error instanceof DOMException && error.name === 'AbortError') {
+      return {
+        ok: false,
+        message: 'Pengiriman penolakan melewati batas waktu 15 detik. Silakan coba lagi.',
+      };
+    }
+    return {
+      ok: false,
+      message: 'Koneksi ke server terputus saat mengirim penolakan draf HITL.',
+    };
+  }
+}
+
+export async function fetchAgentRunStatus(
+  runId: string,
+  baseUrl: string = getApiBaseUrl(),
+): Promise<ApiResult<AgentRunStatusResponse>> {
+  try {
+    const response = await requestWithTimeout(
+      `${getApiBaseUrl(baseUrl)}/api/agent/runs/${encodeURIComponent(runId)}`,
+      {
+        method: 'GET',
+        headers: { Accept: 'application/json' },
+      },
+      HEALTH_TIMEOUT_MS,
+    );
+
+    if (!response.ok) {
+      return parseErrorResult(response, 'Status eksekusi agen gagal dimuat dari server.');
+    }
+
+    const payload = (await response.json()) as AgentRunStatusResponse;
+    return { ok: true, data: payload };
+  } catch (error) {
+    if (error instanceof DOMException && error.name === 'AbortError') {
+      return {
+        ok: false,
+        message: 'Pemeriksaan status eksekusi agen melewati batas waktu 8 detik.',
+      };
+    }
+    return {
+      ok: false,
+      message: 'Koneksi terputus saat memeriksa status eksekusi agen.',
+    };
+  }
+}
+
+export async function retryAgentRun(
+  runId: string,
+  sessionToken: string | null,
+  baseUrl: string = getApiBaseUrl(),
+): Promise<ApiResult<AgentRunStartResponse>> {
+  try {
+    const response = await requestWithTimeout(
+      `${getApiBaseUrl(baseUrl)}/api/agent/runs/${encodeURIComponent(runId)}/retry`,
+      {
+        method: 'POST',
+        headers: buildAuthHeaders(sessionToken, false),
+      },
+      ACTION_TIMEOUT_MS,
+    );
+
+    if (!response.ok) {
+      return parseErrorResult(response, 'Gagal melanjutkan eksekusi agen dari checkpoint.');
+    }
+
+    const payload = (await response.json()) as AgentRunStartResponse;
+    return { ok: true, data: payload };
+  } catch (error) {
+    if (error instanceof DOMException && error.name === 'AbortError') {
+      return {
+        ok: false,
+        message: 'Permintaan Retry melewati batas waktu 15 detik. Silakan coba lagi.',
+      };
+    }
+    return {
+      ok: false,
+      message: 'Koneksi ke server terputus saat mencoba melanjutkan eksekusi agen.',
     };
   }
 }

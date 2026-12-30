@@ -4,26 +4,39 @@ import { AgentThoughtTracePanel } from '../components/command/AgentThoughtTraceP
 import { BranchHealthGrid } from '../components/command/BranchHealthGrid';
 import {
   HitlDecisionCard,
+  type ActiveHitlAction,
   type HitlStatusFilter,
+  type PendingOverrideState,
+  type RejectSubmitOutcome,
 } from '../components/command/HitlDecisionCard';
 import { WhatIfSimulatorPanel } from '../components/command/WhatIfSimulatorPanel';
 import { useDemoSession } from '../context/DemoSessionContext';
 import {
   approveHitlDraft,
+  editAndApproveHitlDraft,
+  extractOverrideConfirmationDetail,
+  extractPreflightStaleDetail,
+  fetchAgentRunStatus,
   fetchHealth,
   fetchHitlQueue,
   getApiBaseUrl,
   openAgentRunStream,
+  rejectHitlDraft,
+  replanHitlDraft,
   resetDemoSimulation,
+  retryAgentRun,
   triggerWhatIf,
 } from '../lib/api';
 import type {
   AgentRunMode,
+  AgentRunStartResponse,
   AgentTraceEvent,
   HealthCheckKind,
   HealthCheckResult,
   HitlApproveResponse,
   HitlDraftResponse,
+  HitlEditApproveRequest,
+  HitlRejectRequest,
   WhatIfScenarioCode,
 } from '../types/api';
 
@@ -50,6 +63,28 @@ function formatAuthAwareError(status: number | undefined, message: string): stri
   return message;
 }
 
+function indexTraceEvents(events: AgentTraceEvent[]): Partial<Record<number, AgentTraceEvent>> {
+  const mapped: Partial<Record<number, AgentTraceEvent>> = {};
+  for (const event of events) {
+    mapped[event.step_index] = event;
+  }
+  return mapped;
+}
+
+function preserveStepsUpTo(
+  previous: Partial<Record<number, AgentTraceEvent>>,
+  checkpointStep: number,
+): Partial<Record<number, AgentTraceEvent>> {
+  const kept: Partial<Record<number, AgentTraceEvent>> = {};
+  for (const [key, value] of Object.entries(previous)) {
+    const stepIndex = Number(key);
+    if (value && stepIndex <= checkpointStep) {
+      kept[stepIndex] = value;
+    }
+  }
+  return kept;
+}
+
 export function CommandPage() {
   const apiBaseUrl = getApiBaseUrl();
   const { sessionToken, demoStatus, role, branchesState, retryBranches } = useDemoSession();
@@ -65,17 +100,24 @@ export function CommandPage() {
   const [replayActive, setReplayActive] = useState(false);
   const [stepsByIndex, setStepsByIndex] = useState<Partial<Record<number, AgentTraceEvent>>>({});
   const [streamError, setStreamError] = useState<string | null>(null);
+  const [failedRunId, setFailedRunId] = useState<string | null>(null);
+  const [checkpointStep, setCheckpointStep] = useState(0);
+  const [isRetryingRun, setIsRetryingRun] = useState(false);
 
   const [whatIfError, setWhatIfError] = useState<string | null>(null);
   const [resetError, setResetError] = useState<string | null>(null);
   const [isResetting, setIsResetting] = useState(false);
   const [resetSuccessMessage, setResetSuccessMessage] = useState<string | null>(null);
 
-  const [isApproving, setIsApproving] = useState(false);
-  const [approveError, setApproveError] = useState<string | null>(null);
+  const [activeHitlAction, setActiveHitlAction] = useState<ActiveHitlAction>(null);
+  const [hitlActionError, setHitlActionError] = useState<string | null>(null);
   const [approveResult, setApproveResult] = useState<HitlApproveResponse | null>(null);
+  const [rejectNotice, setRejectNotice] = useState<string | null>(null);
+  const [staleReasonsByDraftId, setStaleReasonsByDraftId] = useState<Record<string, string[]>>({});
+  const [pendingOverride, setPendingOverride] = useState<PendingOverrideState | null>(null);
 
   const isMountedRef = useRef(true);
+  const activeRunIdRef = useRef<string | null>(null);
   const closeStreamRef = useRef<(() => void) | null>(null);
 
   const runHealthCheck = useCallback(async () => {
@@ -121,35 +163,221 @@ export function CommandPage() {
 
     return () => {
       isMountedRef.current = false;
+      activeRunIdRef.current = null;
       closeStreamRef.current?.();
       closeStreamRef.current = null;
     };
   }, [runHealthCheck, loadHitlQueue]);
 
   const canMutate = demoStatus.session_active && role === 'MANAGER';
+  const isAgentBusy = isStreaming || isRetryingRun;
   const isLoadingHealth = connection.status === 'loading';
   const activeHealth = connection.status === 'ready' ? connection.result : null;
   const activeHealthBadge = activeHealth ? HEALTH_BADGE_MAP[activeHealth.kind] : null;
 
+  const syncDisconnectedRun = useCallback(
+    async (runId: string, fallbackMessage: string) => {
+      const statusResult = await fetchAgentRunStatus(runId, apiBaseUrl);
+      if (!isMountedRef.current || activeRunIdRef.current !== runId) {
+        return;
+      }
+
+      if (statusResult.ok) {
+        const runData = statusResult.data;
+        if (runData.events.length > 0) {
+          setStepsByIndex(indexTraceEvents(runData.events));
+        }
+        setCheckpointStep(runData.checkpoint_step);
+        setRunMode(runData.mode);
+        if (runData.mode === 'REPLAY_MODE') {
+          setReplayActive(true);
+        }
+
+        if (runData.status === 'INTERRUPTED_HITL') {
+          setFailedRunId(null);
+          setStreamError(null);
+          setIsStreaming(false);
+          setActiveScenario(null);
+          setStatusFilter((prev) =>
+            prev === 'COMPLETED' || prev === 'STALE_REPLAN_REQUIRED' ? 'ALL' : prev,
+          );
+          void loadHitlQueue(runData.draft_id ?? undefined);
+          return;
+        }
+
+        setFailedRunId(runId);
+        if (runData.status === 'FAILED') {
+          setStreamError(runData.error_message || fallbackMessage);
+        } else {
+          setStreamError(
+            'Aliran SSE terputus saat agen masih memproses. Klik Retry untuk menyinkronkan atau melanjutkan dari checkpoint.',
+          );
+        }
+        setIsStreaming(false);
+        setActiveScenario(null);
+        return;
+      }
+
+      setFailedRunId(runId);
+      setStreamError(fallbackMessage);
+      setIsStreaming(false);
+      setActiveScenario(null);
+    },
+    [apiBaseUrl, loadHitlQueue],
+  );
+
+  const startAgentStream = useCallback(
+    (
+      startData: AgentRunStartResponse,
+      options?: { preservePreviousSteps?: boolean; scenarioCode?: WhatIfScenarioCode | null },
+    ) => {
+      closeStreamRef.current?.();
+      closeStreamRef.current = null;
+
+      activeRunIdRef.current = startData.run_id;
+      setFailedRunId(null);
+      setStreamError(null);
+      setRunMode(startData.mode);
+      setReplayActive(startData.mode === 'REPLAY_MODE');
+      setCheckpointStep(startData.checkpoint_step);
+      setIsStreaming(true);
+      setActiveScenario(options?.scenarioCode ?? null);
+
+      if (options?.preservePreviousSteps) {
+        setStepsByIndex((prev) => preserveStepsUpTo(prev, startData.checkpoint_step));
+      } else {
+        setStepsByIndex({});
+      }
+
+      closeStreamRef.current = openAgentRunStream(
+        startData.stream_url,
+        {
+          onEvent: (event) => {
+            if (!isMountedRef.current || activeRunIdRef.current !== startData.run_id) {
+              return;
+            }
+            setStepsByIndex((prev) => ({ ...prev, [event.step_index]: event }));
+            if (event.status === 'COMPLETED' || event.status === 'REPLAYED') {
+              setCheckpointStep((prev) => Math.max(prev, event.step_index));
+            }
+            if (event.replay_mode) {
+              setReplayActive(true);
+            }
+          },
+          onTerminal: (event) => {
+            closeStreamRef.current = null;
+            if (!isMountedRef.current || activeRunIdRef.current !== startData.run_id) {
+              return;
+            }
+            setIsStreaming(false);
+            setActiveScenario(null);
+
+            if (event.status === 'FAILED') {
+              setFailedRunId(startData.run_id);
+              setStreamError(
+                event.summary || 'Eksekusi agen gagal sebelum menyusun draf keputusan HITL.',
+              );
+              return;
+            }
+
+            if (event.status === 'INTERRUPTED_HITL') {
+              setFailedRunId(null);
+              setStatusFilter((prev) =>
+                prev === 'COMPLETED' || prev === 'STALE_REPLAN_REQUIRED' ? 'ALL' : prev,
+              );
+              void loadHitlQueue(event.draft_id ?? undefined);
+            }
+          },
+          onError: (message) => {
+            closeStreamRef.current = null;
+            if (!isMountedRef.current || activeRunIdRef.current !== startData.run_id) {
+              return;
+            }
+            void syncDisconnectedRun(startData.run_id, message);
+          },
+        },
+        apiBaseUrl,
+      );
+    },
+    [apiBaseUrl, loadHitlQueue, syncDisconnectedRun],
+  );
+
   const handleSelectDraft = (draftId: string) => {
     setSelectedDraftId(draftId);
-    setApproveError(null);
+    setHitlActionError(null);
+    setRejectNotice(null);
+  };
+
+  const applyStaleConflict = (
+    draftId: string,
+    detail: Record<string, unknown> | null | undefined,
+  ) => {
+    const staleDetail = extractPreflightStaleDetail(detail, draftId);
+    setStaleReasonsByDraftId((prev) => ({
+      ...prev,
+      [draftId]: staleDetail.reasons,
+    }));
+    setPendingOverride(null);
+    setHitlActionError(null);
+    setApproveResult(null);
+    setHitlState((prev) => ({
+      status: 'ready',
+      items: prev.items.map((item) =>
+        item.draft_id === draftId
+          ? {
+              ...item,
+              status: 'STALE_REPLAN_REQUIRED',
+              badges: [
+                ...item.badges.filter(
+                  (badge) => badge !== 'PENDING_APPROVAL' && badge !== 'STALE_REPLAN_REQUIRED',
+                ),
+                'STALE_REPLAN_REQUIRED',
+              ],
+            }
+          : item,
+      ),
+    }));
+    setSelectedDraftId(draftId);
+    setStatusFilter((prev) => (prev === 'PENDING_APPROVAL' ? 'STALE_REPLAN_REQUIRED' : prev));
+    void loadHitlQueue(draftId);
+  };
+
+  const applyApprovalSuccess = (data: HitlApproveResponse) => {
+    const updatedDraft = data.draft;
+    setHitlState((prev) => ({
+      status: 'ready',
+      items: prev.items.map((item) =>
+        item.draft_id === updatedDraft.draft_id ? updatedDraft : item,
+      ),
+    }));
+    setSelectedDraftId(updatedDraft.draft_id);
+    setApproveResult(data);
+    setRejectNotice(null);
+    setHitlActionError(null);
+    setPendingOverride(null);
+    setStatusFilter((prev) => (prev === 'PENDING_APPROVAL' ? 'ALL' : prev));
+    void retryBranches();
   };
 
   const handleTriggerScenario = async (scenarioCode: Exclude<WhatIfScenarioCode, 'CUSTOM'>) => {
-    if (!canMutate || isStreaming || isResetting) {
+    if (!canMutate || isAgentBusy || isResetting) {
       return;
     }
 
     closeStreamRef.current?.();
     closeStreamRef.current = null;
+    activeRunIdRef.current = null;
 
     setWhatIfError(null);
     setResetError(null);
     setResetSuccessMessage(null);
-    setApproveError(null);
+    setHitlActionError(null);
     setApproveResult(null);
+    setRejectNotice(null);
+    setPendingOverride(null);
     setStreamError(null);
+    setFailedRunId(null);
+    setCheckpointStep(0);
     setRunMode(null);
     setReplayActive(false);
     setStepsByIndex({});
@@ -173,76 +401,180 @@ export function CommandPage() {
       return;
     }
 
-    setRunMode(startResult.data.mode);
-    setReplayActive(startResult.data.mode === 'REPLAY_MODE');
-
-    closeStreamRef.current = openAgentRunStream(
-      startResult.data.stream_url,
-      {
-        onEvent: (event) => {
-          if (!isMountedRef.current) {
-            return;
-          }
-          setStepsByIndex((prev) => ({ ...prev, [event.step_index]: event }));
-          if (event.replay_mode) {
-            setReplayActive(true);
-          }
-        },
-        onTerminal: (event) => {
-          closeStreamRef.current = null;
-          if (!isMountedRef.current) {
-            return;
-          }
-          setIsStreaming(false);
-          setActiveScenario(null);
-
-          if (event.status === 'FAILED') {
-            setStreamError(
-              event.summary || 'Eksekusi agen gagal sebelum menyusun draf keputusan HITL.',
-            );
-            return;
-          }
-
-          if (event.status === 'INTERRUPTED_HITL') {
-            setStatusFilter((prev) => (prev === 'APPROVED' ? 'ALL' : prev));
-            void loadHitlQueue(event.draft_id ?? undefined);
-          }
-        },
-        onError: (message) => {
-          closeStreamRef.current = null;
-          if (!isMountedRef.current) {
-            return;
-          }
-          setIsStreaming(false);
-          setActiveScenario(null);
-          setStreamError(message);
-        },
-      },
-      apiBaseUrl,
-    );
+    startAgentStream(startResult.data, { preservePreviousSteps: false, scenarioCode });
   };
 
-  const handleApproveDraft = async (draftId: string) => {
-    if (!canMutate || isApproving) {
+  const handleRetryRun = async () => {
+    if (!canMutate || !failedRunId || isStreaming || isRetryingRun) {
       return;
     }
 
-    setIsApproving(true);
-    setApproveError(null);
+    const targetRunId = failedRunId;
+    setIsRetryingRun(true);
+    const result = await retryAgentRun(targetRunId, sessionToken, apiBaseUrl);
+    if (!isMountedRef.current) {
+      return;
+    }
+    setIsRetryingRun(false);
+
+    if (!result.ok) {
+      if (result.code === 'AGENT_RUN_NOT_RETRYABLE') {
+        activeRunIdRef.current = targetRunId;
+        await syncDisconnectedRun(targetRunId, result.message);
+        return;
+      }
+      setStreamError(formatAuthAwareError(result.status, result.message));
+      return;
+    }
+
+    startAgentStream(result.data, { preservePreviousSteps: true });
+  };
+
+  const handleApproveDraft = async (draftId: string) => {
+    if (!canMutate || activeHitlAction !== null || isAgentBusy) {
+      return;
+    }
+
+    setActiveHitlAction('APPROVE');
+    setHitlActionError(null);
+    setRejectNotice(null);
     setResetSuccessMessage(null);
 
     const result = await approveHitlDraft(draftId, sessionToken, apiBaseUrl);
     if (!isMountedRef.current) {
       return;
     }
-    setIsApproving(false);
+    setActiveHitlAction(null);
 
     if (!result.ok) {
-      setApproveError(formatAuthAwareError(result.status, result.message));
+      if (result.status === 409 && result.code === 'PREFLIGHT_STALE_REPLAN_REQUIRED') {
+        applyStaleConflict(draftId, result.detail);
+        return;
+      }
+      setHitlActionError(formatAuthAwareError(result.status, result.message));
       if (result.status === 409) {
         void loadHitlQueue(draftId);
       }
       return;
+    }
+
+    applyApprovalSuccess(result.data);
+  };
+
+  const handleReplanDraft = async (draftId: string) => {
+    if (!canMutate || activeHitlAction !== null || isAgentBusy) {
+      return;
+    }
+
+    setActiveHitlAction('REPLAN');
+    setHitlActionError(null);
+    setRejectNotice(null);
+    setApproveResult(null);
+    setResetSuccessMessage(null);
+
+    const result = await replanHitlDraft(draftId, sessionToken, apiBaseUrl);
+    if (!isMountedRef.current) {
+      return;
+    }
+    setActiveHitlAction(null);
+
+    if (!result.ok) {
+      setHitlActionError(formatAuthAwareError(result.status, result.message));
+      if (result.status === 409) {
+        void loadHitlQueue(draftId);
+      }
+      return;
+    }
+
+    setStaleReasonsByDraftId((prev) => {
+      const next = { ...prev };
+      delete next[draftId];
+      return next;
+    });
+    startAgentStream(result.data, { preservePreviousSteps: false });
+  };
+
+  const handleEditApproveDraft = async (draftId: string, payload: HitlEditApproveRequest) => {
+    if (!canMutate || activeHitlAction !== null || isAgentBusy) {
+      return;
+    }
+
+    setActiveHitlAction('EDIT');
+    setHitlActionError(null);
+    setRejectNotice(null);
+    setResetSuccessMessage(null);
+
+    const result = await editAndApproveHitlDraft(draftId, payload, sessionToken, apiBaseUrl);
+    if (!isMountedRef.current) {
+      return;
+    }
+    setActiveHitlAction(null);
+
+    if (!result.ok) {
+      if (result.status === 409 && result.code === 'OVERRIDE_CONFIRMATION_REQUIRED') {
+        setPendingOverride({
+          draftId,
+          payload,
+          detail: extractOverrideConfirmationDetail(result.detail, draftId),
+        });
+        return;
+      }
+      if (result.status === 409 && result.code === 'PREFLIGHT_STALE_REPLAN_REQUIRED') {
+        applyStaleConflict(draftId, result.detail);
+        return;
+      }
+      setHitlActionError(formatAuthAwareError(result.status, result.message));
+      if (result.status === 409 && result.code === 'HITL_DRAFT_ALREADY_PROCESSED') {
+        setPendingOverride(null);
+        void loadHitlQueue(draftId);
+      }
+      return;
+    }
+
+    applyApprovalSuccess(result.data);
+  };
+
+  const handleConfirmOverride = async () => {
+    if (!pendingOverride) {
+      return;
+    }
+    await handleEditApproveDraft(pendingOverride.draftId, {
+      ...pendingOverride.payload,
+      confirm_override: true,
+    });
+  };
+
+  const handleCancelOverride = () => {
+    setPendingOverride(null);
+    setHitlActionError(null);
+  };
+
+  const handleRejectDraft = async (
+    draftId: string,
+    payload: HitlRejectRequest,
+  ): Promise<RejectSubmitOutcome> => {
+    if (!canMutate || activeHitlAction !== null || isAgentBusy) {
+      return { succeeded: false, openManualEdit: false };
+    }
+
+    setActiveHitlAction('REJECT');
+    setHitlActionError(null);
+    setApproveResult(null);
+    setRejectNotice(null);
+    setResetSuccessMessage(null);
+
+    const result = await rejectHitlDraft(draftId, payload, sessionToken, apiBaseUrl);
+    if (!isMountedRef.current) {
+      return { succeeded: false, openManualEdit: false };
+    }
+    setActiveHitlAction(null);
+
+    if (!result.ok) {
+      setHitlActionError(formatAuthAwareError(result.status, result.message));
+      if (result.status === 409) {
+        void loadHitlQueue(draftId);
+      }
+      return { succeeded: false, openManualEdit: false };
     }
 
     const updatedDraft = result.data.draft;
@@ -253,14 +585,32 @@ export function CommandPage() {
       ),
     }));
     setSelectedDraftId(updatedDraft.draft_id);
-    setApproveResult(result.data);
-    // Keep the newly approved card and ticket IDs visible if user was on the Menunggu tab.
+
+    if (result.data.replan_run_id && result.data.stream_url) {
+      setRejectNotice(result.data.message);
+      startAgentStream(
+        {
+          run_id: result.data.replan_run_id,
+          stream_url: result.data.stream_url,
+          mode: result.data.mode ?? 'REPLAY_MODE',
+          checkpoint_step: 0,
+        },
+        { preservePreviousSteps: false },
+      );
+      return { succeeded: true, openManualEdit: false };
+    }
+
+    if (result.data.manual_adjustment_required && updatedDraft.status === 'PENDING_APPROVAL') {
+      return { succeeded: true, openManualEdit: true };
+    }
+
+    setRejectNotice(result.data.message);
     setStatusFilter((prev) => (prev === 'PENDING_APPROVAL' ? 'ALL' : prev));
-    void retryBranches();
+    return { succeeded: true, openManualEdit: false };
   };
 
   const handleConfirmReset = async (): Promise<boolean> => {
-    if (!canMutate || isStreaming || isResetting) {
+    if (!canMutate || isAgentBusy || isResetting) {
       return false;
     }
 
@@ -281,14 +631,21 @@ export function CommandPage() {
 
     closeStreamRef.current?.();
     closeStreamRef.current = null;
+    activeRunIdRef.current = null;
 
     setWhatIfError(null);
     setStepsByIndex({});
     setRunMode(null);
     setReplayActive(false);
     setStreamError(null);
+    setFailedRunId(null);
+    setCheckpointStep(0);
+    setActiveHitlAction(null);
+    setHitlActionError(null);
     setApproveResult(null);
-    setApproveError(null);
+    setRejectNotice(null);
+    setStaleReasonsByDraftId({});
+    setPendingOverride(null);
     setSelectedDraftId(null);
     setStatusFilter('ALL');
     setResetSuccessMessage(result.data.message);
@@ -375,7 +732,7 @@ export function CommandPage() {
           <WhatIfSimulatorPanel
             sessionActive={demoStatus.session_active}
             role={role}
-            isStreaming={isStreaming}
+            isStreaming={isAgentBusy}
             activeScenario={activeScenario}
             isResetting={isResetting}
             whatIfError={whatIfError}
@@ -392,25 +749,40 @@ export function CommandPage() {
             isStreaming={isStreaming}
             stepsByIndex={stepsByIndex}
             streamError={streamError}
+            canMutate={canMutate}
+            canRetry={Boolean(failedRunId)}
+            isRetrying={isRetryingRun}
+            checkpointStep={checkpointStep}
+            onRetryRun={handleRetryRun}
           />
         </div>
 
         <div className="order-1 lg:sticky lg:top-20 lg:order-3 lg:col-span-7 lg:self-start">
           <HitlDecisionCard
+            apiBaseUrl={apiBaseUrl}
             queueStatus={hitlState.status}
             queueError={hitlState.status === 'error' ? hitlState.message : null}
             allDrafts={hitlState.items}
             statusFilter={statusFilter}
             selectedDraftId={selectedDraftId}
             canMutate={canMutate}
-            isStreaming={isStreaming}
-            isApproving={isApproving}
-            approveError={approveError}
+            isStreaming={isAgentBusy}
+            activeHitlAction={activeHitlAction}
+            hitlActionError={hitlActionError}
             approveResult={approveResult}
+            rejectNotice={rejectNotice}
+            staleReasonsByDraftId={staleReasonsByDraftId}
+            pendingOverride={pendingOverride}
             onFilterChange={setStatusFilter}
             onSelectDraft={handleSelectDraft}
             onRetryQueue={() => void loadHitlQueue()}
+            onClearActionError={() => setHitlActionError(null)}
             onApproveDraft={handleApproveDraft}
+            onReplanDraft={handleReplanDraft}
+            onEditApproveDraft={handleEditApproveDraft}
+            onConfirmOverride={handleConfirmOverride}
+            onCancelOverride={handleCancelOverride}
+            onRejectDraft={handleRejectDraft}
           />
         </div>
       </div>

@@ -17,10 +17,13 @@
   --color-emerald-600: var(--color-emerald-600);
   --color-emerald-700: var(--color-emerald-700);
   --color-amber-50: var(--color-amber-50);
+  --color-amber-100: var(--color-amber-100);
   --color-amber-200: var(--color-amber-200);
+  --color-amber-600: var(--color-amber-600);
   --color-amber-700: var(--color-amber-700);
   --color-terracotta-50: var(--color-terracotta-50);
   --color-terracotta-200: var(--color-terracotta-200);
+  --color-terracotta-600: var(--color-terracotta-600);
   --color-terracotta-700: var(--color-terracotta-700);
   --color-danger-50: var(--color-danger-50);
   --color-danger-200: var(--color-danger-200);
@@ -49,12 +52,16 @@ body {
   button:not(:disabled),
   a[href],
   select:not(:disabled),
+  input[type="checkbox"]:not(:disabled),
+  label[for],
   [role="tab"]:not(:disabled) {
     cursor: pointer;
   }
 
   button:disabled,
-  select:disabled {
+  select:disabled,
+  input:disabled,
+  textarea:disabled {
     cursor: not-allowed;
   }
 }

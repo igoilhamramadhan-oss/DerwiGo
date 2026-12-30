@@ -48,11 +48,33 @@ export type DemoRole = 'MANAGER' | 'KITCHEN_HEAD';
 export interface ErrorResponsePayload {
   code: string;
   message: string;
+  detail?: Record<string, unknown> | null;
 }
 
 export type ApiResult<T> =
   | { ok: true; data: T }
-  | { ok: false; code?: string; status?: number; message: string };
+  | {
+      ok: false;
+      code?: string;
+      status?: number;
+      message: string;
+      detail?: Record<string, unknown> | null;
+    };
+
+export type SupplierTier = 'PRIMARY' | 'BACKUP' | 'EMERGENCY';
+
+export interface SupplierResponse {
+  id: string;
+  name: string;
+  tier: SupplierTier;
+  ingredient_id: string | null;
+  unit_price_idr: number;
+  price_multiplier: number;
+  moq_qty: number;
+  lead_time_hours: number;
+  is_mock_api: boolean;
+  created_at: string;
+}
 
 export type WhatIfScenarioCode =
   | 'DEMAND_SPIKE_DELAY'
@@ -69,6 +91,8 @@ export interface WhatIfRequest {
 }
 
 export type AgentRunMode = 'LIVE_GEMINI' | 'REPLAY_MODE';
+
+export type AgentRunStatus = 'PENDING' | 'RUNNING' | 'FAILED' | 'INTERRUPTED_HITL';
 
 export type AgentToolName =
   | 'audit_inventory_and_pos'
@@ -101,6 +125,19 @@ export interface AgentTraceEvent {
   draft_id: string | null;
   replay_mode: boolean;
   timestamp: string;
+}
+
+export interface AgentRunStatusResponse {
+  run_id: string;
+  scenario_code: string;
+  mode: AgentRunMode;
+  status: AgentRunStatus;
+  checkpoint_step: number;
+  draft_id: string | null;
+  error_message: string | null;
+  events: AgentTraceEvent[];
+  created_at: string;
+  updated_at: string;
 }
 
 export type HitlStatus =
@@ -146,6 +183,51 @@ export interface HitlApproveResponse {
   purchase_order_id?: string | null;
   idempotency_key?: string | null;
   duplicate_prevented?: boolean;
+}
+
+export interface HitlEditApproveRequest {
+  proposed_transfer_qty: number;
+  proposed_po_qty: number;
+  proposed_supplier_id?: string | null;
+  confirm_override: boolean;
+}
+
+export interface HitlRejectRequest {
+  reject_reason: string;
+  close_permanently?: boolean;
+  avoid_supplier_id?: string | null;
+  avoid_source_branch_id?: string | null;
+  prefer_fastest_lead_time?: boolean;
+}
+
+export interface HitlRejectResponse {
+  draft: HitlDraftResponse;
+  audit_log_id: string;
+  reject_count: number;
+  manual_adjustment_required: boolean;
+  replan_run_id: string | null;
+  stream_url: string | null;
+  mode: AgentRunMode | null;
+  message: string;
+}
+
+export interface OverrideRiskReason {
+  code: string;
+  message: string;
+}
+
+export interface OverrideConfirmationDetail {
+  draft_id: string;
+  risk_reasons: OverrideRiskReason[];
+  original_total_cost_idr: number;
+  new_total_cost_idr: number;
+  max_consumable_qty: number | null;
+}
+
+export interface PreflightStaleDetail {
+  draft_id: string;
+  status: 'STALE_REPLAN_REQUIRED';
+  reasons: string[];
 }
 
 export interface ResetCounts {

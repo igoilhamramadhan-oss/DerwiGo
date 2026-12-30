@@ -1,14 +1,23 @@
 import type {
+  AgentRunStartResponse,
+  AgentTraceEvent,
+  ApiResult,
   BranchSummary,
   DemoActivateResponse,
+  DemoResetResponse,
   DemoStatusResponse,
   ErrorResponsePayload,
   HealthCheckResult,
   HealthResponse,
+  HitlApproveResponse,
+  HitlDraftResponse,
+  HitlStatus,
+  WhatIfRequest,
 } from '../types/api';
 
 export const DEFAULT_API_BASE_URL = 'http://localhost:8000';
 export const HEALTH_TIMEOUT_MS = 8_000;
+export const ACTION_TIMEOUT_MS = 15_000;
 
 /** Normalize VITE_API_BASE_URL by removing trailing slashes and falling back locally. */
 export function getApiBaseUrl(rawUrl: string = import.meta.env.VITE_API_BASE_URL ?? ''): string {
@@ -174,4 +183,248 @@ export async function fetchDemoStatus(
   } catch {
     return null;
   }
+}
+
+async function parseErrorResult(
+  response: Response,
+  fallbackMessage: string,
+): Promise<{ ok: false; code?: string; status: number; message: string }> {
+  try {
+    const payload = (await response.json()) as Partial<ErrorResponsePayload>;
+    if (typeof payload.message === 'string' && payload.message.trim().length > 0) {
+      return {
+        ok: false,
+        code: typeof payload.code === 'string' ? payload.code : undefined,
+        status: response.status,
+        message: payload.message,
+      };
+    }
+  } catch {
+    // Non-JSON error bodies fall back to a friendly Indonesian status message.
+  }
+
+  return { ok: false, status: response.status, message: fallbackMessage };
+}
+
+function buildAuthHeaders(sessionToken: string | null, includeJsonBody: boolean = false): Record<string, string> {
+  const headers: Record<string, string> = { Accept: 'application/json' };
+  if (includeJsonBody) {
+    headers['Content-Type'] = 'application/json';
+  }
+  if (sessionToken) {
+    headers['X-Demo-Session'] = sessionToken;
+  }
+  return headers;
+}
+
+export async function fetchHitlQueue(
+  status?: HitlStatus,
+  baseUrl: string = getApiBaseUrl(),
+): Promise<ApiResult<HitlDraftResponse[]>> {
+  const query = status ? `?status=${encodeURIComponent(status)}` : '';
+  try {
+    const response = await requestWithTimeout(
+      `${getApiBaseUrl(baseUrl)}/api/hitl/queue${query}`,
+      {
+        method: 'GET',
+        headers: { Accept: 'application/json' },
+      },
+      HEALTH_TIMEOUT_MS,
+    );
+
+    if (!response.ok) {
+      return parseErrorResult(response, 'Antrean keputusan HITL gagal dimuat dari server.');
+    }
+
+    const payload = (await response.json()) as unknown;
+    if (!Array.isArray(payload)) {
+      return { ok: false, message: 'Format antrean HITL dari server tidak valid.' };
+    }
+
+    return { ok: true, data: payload as HitlDraftResponse[] };
+  } catch (error) {
+    if (error instanceof DOMException && error.name === 'AbortError') {
+      return {
+        ok: false,
+        message: 'Antrean HITL belum merespons dalam 8 detik. Coba muat ulang.',
+      };
+    }
+    return {
+      ok: false,
+      message: 'Tidak dapat memuat antrean HITL. Periksa koneksi backend lalu coba lagi.',
+    };
+  }
+}
+
+export async function triggerWhatIf(
+  request: WhatIfRequest,
+  sessionToken: string | null,
+  baseUrl: string = getApiBaseUrl(),
+): Promise<ApiResult<AgentRunStartResponse>> {
+  try {
+    const response = await requestWithTimeout(
+      `${getApiBaseUrl(baseUrl)}/api/agent/what-if`,
+      {
+        method: 'POST',
+        headers: buildAuthHeaders(sessionToken, true),
+        body: JSON.stringify(request),
+      },
+      ACTION_TIMEOUT_MS,
+    );
+
+    if (!response.ok) {
+      return parseErrorResult(response, 'Gagal menjalankan simulasi What-If. Silakan coba lagi.');
+    }
+
+    const payload = (await response.json()) as AgentRunStartResponse;
+    return { ok: true, data: payload };
+  } catch (error) {
+    if (error instanceof DOMException && error.name === 'AbortError') {
+      return {
+        ok: false,
+        message: 'Pemicu simulasi melewati batas waktu 15 detik. Silakan coba ulang.',
+      };
+    }
+    return {
+      ok: false,
+      message: 'Koneksi ke server terputus saat memulai simulasi What-If.',
+    };
+  }
+}
+
+export async function approveHitlDraft(
+  draftId: string,
+  sessionToken: string | null,
+  baseUrl: string = getApiBaseUrl(),
+): Promise<ApiResult<HitlApproveResponse>> {
+  try {
+    const response = await requestWithTimeout(
+      `${getApiBaseUrl(baseUrl)}/api/hitl/${encodeURIComponent(draftId)}/approve`,
+      {
+        method: 'POST',
+        headers: buildAuthHeaders(sessionToken, false),
+      },
+      ACTION_TIMEOUT_MS,
+    );
+
+    if (!response.ok) {
+      return parseErrorResult(response, 'Gagal mengesahkan draf HITL. Silakan coba lagi.');
+    }
+
+    const payload = (await response.json()) as HitlApproveResponse;
+    return { ok: true, data: payload };
+  } catch (error) {
+    if (error instanceof DOMException && error.name === 'AbortError') {
+      return {
+        ok: false,
+        message: 'Pengesahan keputusan melewati batas waktu 15 detik. Muat ulang antrean untuk mengecek status.',
+      };
+    }
+    return {
+      ok: false,
+      message: 'Koneksi ke server terputus saat mengesahkan keputusan HITL.',
+    };
+  }
+}
+
+export async function resetDemoSimulation(
+  sessionToken: string | null,
+  baseUrl: string = getApiBaseUrl(),
+): Promise<ApiResult<DemoResetResponse>> {
+  try {
+    const response = await requestWithTimeout(
+      `${getApiBaseUrl(baseUrl)}/api/demo/reset`,
+      {
+        method: 'POST',
+        headers: buildAuthHeaders(sessionToken, false),
+      },
+      ACTION_TIMEOUT_MS,
+    );
+
+    if (!response.ok) {
+      return parseErrorResult(response, 'Reset data simulasi gagal dijalankan.');
+    }
+
+    const payload = (await response.json()) as DemoResetResponse;
+    return { ok: true, data: payload };
+  } catch (error) {
+    if (error instanceof DOMException && error.name === 'AbortError') {
+      return {
+        ok: false,
+        message: 'Permintaan reset melewati batas waktu 15 detik. Silakan coba lagi.',
+      };
+    }
+    return {
+      ok: false,
+      message: 'Koneksi ke server terputus saat mereset data simulasi.',
+    };
+  }
+}
+
+export interface AgentStreamHandlers {
+  onEvent: (event: AgentTraceEvent) => void;
+  onTerminal: (event: AgentTraceEvent) => void;
+  onError: (message: string) => void;
+}
+
+function resolveStreamUrl(streamUrl: string, baseUrl: string): string {
+  if (/^https?:\/\//i.test(streamUrl)) {
+    return streamUrl;
+  }
+  const normalizedPath = streamUrl.startsWith('/') ? streamUrl : `/${streamUrl}`;
+  return `${getApiBaseUrl(baseUrl)}${normalizedPath}`;
+}
+
+export function openAgentRunStream(
+  streamUrl: string,
+  handlers: AgentStreamHandlers,
+  baseUrl: string = getApiBaseUrl(),
+): () => void {
+  if (typeof EventSource === 'undefined') {
+    handlers.onError('Browser atau lingkungan ini tidak mendukung aliran SSE EventSource.');
+    return () => {};
+  }
+
+  const es = new EventSource(resolveStreamUrl(streamUrl, baseUrl));
+  let settled = false;
+
+  const closeStream = () => {
+    if (settled) {
+      return;
+    }
+    settled = true;
+    es.close();
+  };
+
+  es.onmessage = (messageEvent) => {
+    if (settled) {
+      return;
+    }
+
+    let parsed: AgentTraceEvent;
+    try {
+      parsed = JSON.parse(String(messageEvent.data)) as AgentTraceEvent;
+    } catch {
+      closeStream();
+      handlers.onError('Data aliran penalaran agen tidak valid (format JSON rusak).');
+      return;
+    }
+
+    handlers.onEvent(parsed);
+
+    if (parsed.status === 'INTERRUPTED_HITL' || parsed.status === 'FAILED') {
+      closeStream();
+      handlers.onTerminal(parsed);
+    }
+  };
+
+  es.onerror = () => {
+    if (settled) {
+      return;
+    }
+    closeStream();
+    handlers.onError('Aliran SSE penalaran agen terputus sebelum selesai. Silakan jalankan ulang skenario.');
+  };
+
+  return closeStream;
 }

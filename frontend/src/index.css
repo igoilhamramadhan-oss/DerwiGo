@@ -45,6 +45,20 @@ body {
   -webkit-font-smoothing: antialiased;
 }
 
+@layer base {
+  button:not(:disabled),
+  a[href],
+  select:not(:disabled),
+  [role="tab"]:not(:disabled) {
+    cursor: pointer;
+  }
+
+  button:disabled,
+  select:disabled {
+    cursor: not-allowed;
+  }
+}
+
 .badge-safe {
   background-color: var(--badge-safe-bg);
   color: var(--badge-safe-text);
@@ -81,6 +95,12 @@ body {
   border-color: var(--badge-override-border);
 }
 
+.badge-waste {
+  background-color: var(--badge-waste-bg);
+  color: var(--badge-waste-text);
+  border-color: var(--badge-waste-border);
+}
+
 .badge-replay {
   background-color: var(--badge-replay-bg);
   color: var(--badge-replay-text);
@@ -89,7 +109,11 @@ body {
 
 .ledger-card {
   border-radius: var(--radius-lg);
-  box-shadow: var(--shadow-card);
+}
+
+.ledger-focal-card {
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-card-hover);
 }
 
 .ledger-panel {

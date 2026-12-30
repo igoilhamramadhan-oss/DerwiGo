@@ -1,3 +1,4 @@
+import { formatTimestampShort } from '../../lib/format';
 import type {
   AgentRunMode,
   AgentToolName,
@@ -80,18 +81,6 @@ const STEP_STATUS_STYLE: Record<
     rowClass: 'border-danger-200 bg-danger-50',
   },
 };
-
-function formatTraceTime(isoTimestamp: string): string {
-  const parsed = new Date(isoTimestamp);
-  if (Number.isNaN(parsed.getTime())) {
-    return isoTimestamp;
-  }
-  return parsed.toLocaleTimeString('id-ID', {
-    hour: '2-digit',
-    minute: '2-digit',
-    second: '2-digit',
-  });
-}
 
 interface AgentThoughtTracePanelProps {
   runMode: AgentRunMode | null;
@@ -186,7 +175,7 @@ export function AgentThoughtTracePanel({
               <div className="mt-1.5 flex items-center justify-between gap-2 font-mono text-[11px] text-text-muted">
                 <span className="min-w-0 truncate">{event ? event.tool_name : slot.toolName}</span>
                 {event && (
-                  <span className="ledger-tabular shrink-0">{formatTraceTime(event.timestamp)}</span>
+                  <span className="ledger-tabular shrink-0">{formatTimestampShort(event.timestamp)}</span>
                 )}
               </div>
             </li>

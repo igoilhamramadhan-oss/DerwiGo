@@ -185,25 +185,53 @@ export async function fetchDemoStatus(
   }
 }
 
+export class ApiError extends Error {
+  readonly status: number;
+  readonly code: string;
+
+  constructor(status: number, code: string, message: string) {
+    super(message);
+    this.name = 'ApiError';
+    this.status = status;
+    this.code = code;
+  }
+}
+
+export async function parseErrorResponse(
+  response: Response,
+  fallbackMessage: string = `Permintaan gagal dengan status HTTP ${response.status}.`,
+): Promise<ApiError> {
+  // Read as text first so non-JSON proxy errors (e.g. HTML 502) never throw SyntaxError.
+  const rawBody = await response.text().catch(() => '');
+  if (rawBody.trim().length > 0) {
+    try {
+      const payload = JSON.parse(rawBody) as Partial<ErrorResponsePayload>;
+      if (typeof payload.message === 'string' && payload.message.trim().length > 0) {
+        return new ApiError(
+          response.status,
+          typeof payload.code === 'string' ? payload.code : `HTTP_${response.status}`,
+          payload.message,
+        );
+      }
+    } catch {
+      // Fall through to safe status message when body is plain text or HTML.
+    }
+  }
+
+  return new ApiError(response.status, `HTTP_${response.status}`, fallbackMessage);
+}
+
 async function parseErrorResult(
   response: Response,
   fallbackMessage: string,
 ): Promise<{ ok: false; code?: string; status: number; message: string }> {
-  try {
-    const payload = (await response.json()) as Partial<ErrorResponsePayload>;
-    if (typeof payload.message === 'string' && payload.message.trim().length > 0) {
-      return {
-        ok: false,
-        code: typeof payload.code === 'string' ? payload.code : undefined,
-        status: response.status,
-        message: payload.message,
-      };
-    }
-  } catch {
-    // Non-JSON error bodies fall back to a friendly Indonesian status message.
-  }
-
-  return { ok: false, status: response.status, message: fallbackMessage };
+  const err = await parseErrorResponse(response, fallbackMessage);
+  return {
+    ok: false,
+    code: err.code,
+    status: err.status,
+    message: err.message,
+  };
 }
 
 function buildAuthHeaders(sessionToken: string | null, includeJsonBody: boolean = false): Record<string, string> {

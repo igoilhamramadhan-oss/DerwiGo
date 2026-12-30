@@ -1,5 +1,6 @@
 import { Link } from 'react-router-dom';
 
+import { formatIdr } from '../../lib/format';
 import type { BranchSummary, StockHealthBadge } from '../../types/api';
 
 interface BranchHealthGridProps {
@@ -14,10 +15,6 @@ const BRANCH_BADGE_MAP: Record<StockHealthBadge, { badgeClass: string; label: st
   EXPIRING_SOON: { badgeClass: 'badge-expiring', label: 'EXPIRING_SOON' },
   CRITICAL: { badgeClass: 'badge-override', label: 'CRITICAL' },
 };
-
-function formatRupiah(amount: number): string {
-  return `Rp ${amount.toLocaleString('id-ID')}`;
-}
 
 export function BranchHealthGrid({
   status,
@@ -141,7 +138,7 @@ export function BranchHealthGrid({
                   <div className="min-w-0">
                     <dt className="text-xs text-text-muted">Ongkos Transfer</dt>
                     <dd className="ledger-tabular mt-0.5 truncate font-mono text-xs font-semibold text-text-primary">
-                      {formatRupiah(branch.transfer_cost_base_idr)}
+                      {formatIdr(branch.transfer_cost_base_idr)}
                     </dd>
                   </div>
                 </dl>

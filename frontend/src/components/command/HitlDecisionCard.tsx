@@ -1,3 +1,4 @@
+import { formatIdr, formatQty, formatSnapshotTimestamp } from '../../lib/format';
 import type {
   HitlApproveResponse,
   HitlDraftResponse,
@@ -70,32 +71,6 @@ function getSecondaryBadgeClass(badge: string): string {
     default:
       return DEFAULT_BADGE_CLASS;
   }
-}
-
-function formatQty(qty: number, unit: string): string {
-  return `${qty.toLocaleString('id-ID', {
-    minimumFractionDigits: 2,
-    maximumFractionDigits: 2,
-  })} ${unit}`;
-}
-
-function formatRupiah(amount: number): string {
-  return `Rp ${amount.toLocaleString('id-ID')}`;
-}
-
-function formatSnapshot(isoTimestamp: string): string {
-  const parsed = new Date(isoTimestamp);
-  if (Number.isNaN(parsed.getTime())) {
-    return isoTimestamp;
-  }
-  return parsed.toLocaleString('id-ID', {
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
-    hour: '2-digit',
-    minute: '2-digit',
-    second: '2-digit',
-  });
 }
 
 function buildApproveHeading(result: HitlApproveResponse): string {
@@ -366,7 +341,7 @@ export function HitlDecisionCard({
             </h3>
             <p className="ledger-tabular mt-1 font-mono text-xs text-text-secondary">
               Defisit Bersih: {formatQty(activeDraft.net_deficit_qty, activeDraft.ingredient_unit)}{' '}
-              · Snapshot: {formatSnapshot(activeDraft.snapshot_timestamp)}
+              · Snapshot: {formatSnapshotTimestamp(activeDraft.snapshot_timestamp)}
             </p>
           </div>
 
@@ -401,13 +376,13 @@ export function HitlDecisionCard({
                   <div className="flex items-center justify-between gap-2">
                     <dt className="text-text-secondary">Estimasi Ongkos</dt>
                     <dd className="ledger-tabular shrink-0 font-mono font-semibold text-text-primary">
-                      {formatRupiah(activeDraft.estimated_transfer_cost_idr)}
+                      {formatIdr(activeDraft.estimated_transfer_cost_idr)}
                     </dd>
                   </div>
                   <div className="flex items-center justify-between gap-2">
                     <dt className="text-text-secondary">Hemat Risiko Waste</dt>
                     <dd className="ledger-tabular shrink-0 font-mono font-bold text-emerald-700">
-                      {formatRupiah(activeDraft.saved_waste_value_idr)}
+                      {formatIdr(activeDraft.saved_waste_value_idr)}
                     </dd>
                   </div>
                 </dl>
@@ -444,7 +419,7 @@ export function HitlDecisionCard({
                   <div className="flex items-center justify-between gap-2">
                     <dt className="text-text-secondary">Estimasi Biaya PO</dt>
                     <dd className="ledger-tabular shrink-0 font-mono font-semibold text-text-primary">
-                      {formatRupiah(activeDraft.estimated_po_cost_idr)}
+                      {formatIdr(activeDraft.estimated_po_cost_idr)}
                     </dd>
                   </div>
                   {activeDraft.waste_risk_warning && (

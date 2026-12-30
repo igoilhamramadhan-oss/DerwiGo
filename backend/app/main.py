@@ -22,7 +22,13 @@ from backend.app.agent import (
 )
 from backend.app.config import get_settings
 from backend.app.database import get_db, get_session_factory
-from backend.app.demo_session import activate_demo_session, get_demo_status
+from backend.app.demo_session import (
+    acquire_agent_run_quota,
+    activate_demo_session,
+    get_demo_status,
+    is_demo_session_active,
+    normalize_session_token,
+)
 from backend.app.dependencies import ApiError, require_demo_session
 from backend.app.models import Branch, Ingredient
 from backend.app.routers import (
@@ -34,7 +40,6 @@ from backend.app.routers import (
     mock_suppliers,
 )
 from backend.app.schemas import (
-    AgentRunMode,
     AgentRunStartResponse,
     AgentRunStatusResponse,
     DemoActivateResponse,
@@ -132,11 +137,14 @@ def get_health(
     tags=["Demo & Quota"],
     operation_id="activateDemoSession",
     response_model=DemoActivateResponse,
+    responses={503: {"model": ErrorResponse}},
     summary="Aktifkan Sesi Demo 1-Klik tanpa layar login pemblokir (FR-01, RULE-02)",
 )
-def post_demo_activate() -> DemoActivateResponse:
-    """Issue a new 1-click demo session token and baseline Q1 status."""
-    return activate_demo_session()
+def post_demo_activate(
+    db: Annotated[Session, Depends(get_db)],
+) -> DemoActivateResponse:
+    """Issue a new persistent 1-click demo session token and live WIB Q1 status."""
+    return activate_demo_session(db=db)
 
 
 @app.get(
@@ -144,13 +152,15 @@ def post_demo_activate() -> DemoActivateResponse:
     tags=["Demo & Quota"],
     operation_id="getDemoStatus",
     response_model=DemoStatusResponse,
-    summary="Ambil status sesi demo & kuota awal Q1 berdasarkan header X-Demo-Session",
+    responses={503: {"model": ErrorResponse}},
+    summary="Ambil status sesi demo & kuota Q1 WIB aktual berdasarkan header X-Demo-Session",
 )
 def get_demo_session_status(
+    db: Annotated[Session, Depends(get_db)],
     x_demo_session: Annotated[str | None, Header(alias="X-Demo-Session")] = None,
 ) -> DemoStatusResponse:
-    """Check whether the provided X-Demo-Session token is active."""
-    return get_demo_status(x_demo_session)
+    """Check whether the provided X-Demo-Session token is active and report WIB daily quota."""
+    return get_demo_status(x_demo_session, db=db)
 
 
 @app.post(
@@ -182,18 +192,19 @@ def post_demo_reset(
     responses={
         401: {"model": ErrorResponse},
         404: {"model": ErrorResponse},
+        429: {"model": ErrorResponse},
         503: {"model": ErrorResponse},
     },
-    summary="Picu skenario What-If Simulator untuk memulai 5 tool deterministik agen (FR-05, FR-06)",
+    summary="Picu skenario What-If Simulator untuk memulai 5 tool deterministik agen (FR-05, FR-06, FR-13)",
 )
 def post_agent_what_if(
     payload: WhatIfRequest,
     db: Annotated[Session, Depends(get_db)],
     x_demo_session: Annotated[str | None, Header(alias="X-Demo-Session")] = None,
 ) -> AgentRunStartResponse | JSONResponse:
-    """Validate demo session & targets, then register a lazy SSE agent run."""
-    demo_status = get_demo_status(x_demo_session)
-    if not demo_status.session_active or not x_demo_session:
+    """Validate demo session & targets, enforce Q1 quota/cooldown, then register SSE run."""
+    token = normalize_session_token(x_demo_session)
+    if not token or not is_demo_session_active(db, token):
         return JSONResponse(
             status_code=401,
             content=ErrorResponse(
@@ -225,34 +236,28 @@ def post_agent_what_if(
                     message=f"Bahan baku target '{ingredient_id}' tidak ditemukan.",
                 ).model_dump(),
             )
-    except SQLAlchemyError:
-        return JSONResponse(
-            status_code=503,
-            content=ErrorResponse(
-                code="DATABASE_UNAVAILABLE",
-                message="Gagal memverifikasi data cabang atau bahan baku di database.",
-            ).model_dump(),
+        quota_decision = acquire_agent_run_quota(
+            db=db,
+            session_token=token,
+            commit=False,
         )
-
-    active_settings = get_settings()
-    mode: AgentRunMode = (
-        "LIVE_GEMINI" if active_settings.gemini_api_key.strip() else "REPLAY_MODE"
-    )
-    try:
         run = create_agent_run(
-            session_token=x_demo_session,
+            session_token=token,
             request=payload,
-            mode=mode,
+            mode=quota_decision.mode,
             db=db,
             commit=True,
         )
+    except ApiError:
+        db.rollback()
+        raise
     except SQLAlchemyError:
         db.rollback()
         return JSONResponse(
             status_code=503,
             content=ErrorResponse(
                 code="DATABASE_UNAVAILABLE",
-                message="Gagal menyimpan sesi eksekusi agen baru di database.",
+                message="Gagal memverifikasi kuota atau menyimpan sesi eksekusi agen di database.",
             ).model_dump(),
         )
     return AgentRunStartResponse(
@@ -260,6 +265,8 @@ def post_agent_what_if(
         stream_url=f"/api/agent/runs/{run.run_id}/stream",
         mode=run.mode,
         checkpoint_step=run.checkpoint_step,
+        replay_reason=quota_decision.replay_reason,
+        quota_status=quota_decision.quota_status,
     )
 
 

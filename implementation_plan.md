@@ -1,156 +1,193 @@
-# [TECH SPEC] [FEAT] Issue #21: Backend API Logistik Transfer FEFO (IN_TRANSIT -> RECEIVED), Daftar PO, & Jejak Audit (E2-S4a)
-- **Target GitHub Issue:** #21
-- **Branch Terkait:** `feature/issue-21-e2-s4a-logistics-audit-api`
-- **Traceability (`PRD.md`):** `[Covers: FR-02, FR-11, FR-12, RULE-02, RULE-12]` *(berelasi dengan `UJ-3`)*
-- **Arsip Permanen:** `docs/specs/issue-21-feat-e2-s4a-logistics-audit-api.md`
-- **Status Pedagogy Review (CS50 3-Sumbu):** 🟢 SIAP LANJUT *(seluruh 4 temuan CS50 Pedagogy Review telah dirapikan)*
+# [TECH SPEC] [FEAT] Issue #26: E3-S1a Backend Pengaman Kuota Gemini Q1 Persisten, Cooldown 10 Detik, & Auto-Switch Mode Replay
+- **Target GitHub Issue:** #26
+- **Branch Terkait:** `feature/issue-26-backend-quota-replay-guard`
+- **Traceability (`PRD.md`):** `[Covers: FR-13, RULE-03, RULE-02, RULE-12]`
+- **Arsip Permanen:** `docs/specs/issue-26-feat-backend-quota-replay-guard.md`
+- **Prasasti Epik Induk:** `docs/epics/e3-s1-quota-replay-guard.md` *(Fase 1 dari 2; Fase 2 `E3-S1b` Frontend UI berada di Backlog)*
 
 ---
 
-## 1. Tujuan & Pijakan Fakta Repositori
-Menyediakan **4 endpoint REST API Backend** untuk halaman **Logistik Dapur (`/logistics`)** dan **Jejak Audit (`/audit-logs`)** (`E2-S4a`, Fase 1 dari `E2-S4`), sehingga mode *read-only preview*, filter cabang/peran, serta konfirmasi penerimaan transfer internal oleh Kepala Dapur (`IN_TRANSIT → RECEIVED`) berjalan atomik dan siap disambungkan oleh Frontend pada Fase 2 (`E2-S4b`):
-1. **`GET /api/logistics/transfers`** *(publik `200`, filter opsional `?target_branch_id=&status=`)* — daftar tiket transfer FEFO terurut `IN_TRANSIT` teratas lalu terbaru, diperkaya nama cabang pengirim/penerima, nama/satuan bahan, dan `expires_at` + `hours_to_expiry` + `expiry_badge` dari *batch* donor.
-2. **`POST /api/logistics/transfers/{ticket_id}/confirm`** *(wajib `X-Demo-Session`, body opsional `{"branch_id": "..."}`)* — transisi atomik `IN_TRANSIT → RECEIVED` + pembuatan 1 baris `Batch` baru di cabang penerima dengan `expires_at` identik donor + pencatatan 1 `AuditLog` (`actor_role="KITCHEN_HEAD"`).
-3. **`GET /api/logistics/purchase-orders`** *(publik `200`, filter opsional `?target_branch_id=`)* — daftar Purchase Order terurut terbaru (`created_at DESC`) lengkap dengan nama pemasok, nama cabang tujuan, dan nama/satuan bahan.
-4. **`GET /api/audit-logs`** *(publik `200`, filter opsional `?actor_role=&event_type=&limit=100`)* — riwayat kronologis permanen (*append-only*, `created_at DESC`).
+## 1. Ringkasan Eksekutif & Konsensus `/design-review #26`
+Tiket ini memigrasikan pengelolaan sesi demo dan pembatas kuota **`Q1`** dari kamus memori RAM (`_ACTIVE_SESSIONS`) ke 2 tabel PostgreSQL persisten (`demo_sessions` & `daily_quota_usage`) agar panggung demo publik **DerwiGo** tahan terhadap *container sleep/restart* Railway/Render, kebal terhadap *bypass* lewat `POST /api/demo/reset`, dan selalu beralih mulus ke **Mode Cadangan Replay** saat batas sesi (`5 run`) atau harian (`40 run` WIB) tercapai.
 
-- **Fakta Audit Fisik (🟢 Verified):**
-  - **Live PostgreSQL Neon (via MCP `postgres`) & ORM ([`backend/app/models.py`](../../backend/app/models.py)):**
-    - `batches.batch_id` bertipe **`varchar(64)` PK** dengan indeks `ix_batches_fefo(branch_id, ingredient_id, expires_at)` dan check constraint **`ck_batches_expiry_after_received (expires_at > received_at)`**.
-    - `transfer_tickets` memiliki `ticket_id (UUID PK)`, `source_branch_id`, `target_branch_id`, `locked_batch_id`, `ingredient_id`, `qty (Numeric 10,2 > 0)`, `status ('IN_TRANSIT' | 'RECEIVED')`, `created_at`, `received_at (nullable)`.
-    - `purchase_orders` dan `audit_logs` (`actor_role IN ('MANAGER', 'KITCHEN_HEAD', 'AI_AGENT', 'SYSTEM')`) identik 100% dengan ORM. **0 migrasi Alembic baru diperlukan.**
-  - **Pola Modul Saudara & Utilitas Eksisting:**
-    - [`backend/app/services/hitl_service.py`](../../backend/app/services/hitl_service.py) (L67–L158): pola *batch lookup* `_enrich_drafts()` (maks 3 kueri `IN (...)`, 0 N+1), Conditional Atomic `UPDATE`, dan urutan catch `ApiError` → `IntegrityError` → `SQLAlchemyError` (`503 DATABASE_UNAVAILABLE`).
-    - [`backend/app/services/inventory_service.py`](../../backend/app/services/inventory_service.py) (L29–L54): helper siap pakai `TWO_DECIMAL_PLACES`, `ensure_utc()`, `compute_hours_to_expiry()`, dan `classify_expiry_badge()`.
-    - [`backend/app/schemas.py`](../../backend/app/schemas.py) (L56–L62): pola `_empty_str_to_none` (`OptionalHitlStatus`) untuk normalisasi query filter kosong.
-    - [`backend/app/dependencies.py`](../../backend/app/dependencies.py) (L19–L49): `ApiError` dan `require_demo_session` (`401 DEMO_SESSION_REQUIRED`).
-    - [`backend/app/main.py`](../../backend/app/main.py) (L350–L357): saat ini mendaftarkan `master_data`, `inventory`, `mock_suppliers`, dan `hitl` (`docs/api/openapi.json` memiliki 24 paths, 31 schemas).
-  - **Lingkungan Runtime:** Tetap gunakan `datetime.now(timezone.utc)  # noqa: UP017` agar kompatibel lintas Python 3.10–3.12.
+**4 Keputusan Terkunci dari `/design-review #26`:**
+1. **Isu 1 (`Opsi 1` - 100% DB-Only):** Hapus total `_ACTIVE_SESSIONS` dari `backend/app/demo_session.py`; seluruh pembacaan/penulisan sesi dan kuota menggunakan PostgreSQL via `Depends(get_db)`, disertai perapian fixture tes eksisting agar bebas ketergantungan RAM.
+2. **Isu 2 (`Opsi 1` - Helper Jam `_utc_now()` + `Settings`):** Kunci default produksi resmi `Q1` pada `Settings` (`backend/app/config.py`): `demo_session_runs_limit = 5`, `demo_daily_runs_limit = 40`, `demo_cooldown_seconds = 10`. Hitung sisa detik cooldown memakai `math.ceil` (`1..10`) dan kalender WIB portabel (`timezone(timedelta(hours=7))`, aman di Python 3.10 Windows & Linux tanpa `tzdata`). Override `demo_cooldown_seconds=0` hanya di objek `Settings(...)` lokal pada 2 suite tes lama beruntun (`test_hitl_resilience_api.py`, `test_agent_sse.py`).
+3. **Isu 3 (`Opsi 1` - Single Atomic Unit-of-Work):** `acquire_agent_run_quota(db, session_token, commit=False)` berjalan di dalam 1 transaksi database yang sama dengan `create_agent_run` (dan `HitlQueue` + `AuditLog` pada `/reject`) memakai ORM standar portabel PostgreSQL/SQLite, ditutup 1x `db.commit()` dan `db.rollback()` penuh jika gagal (`0` *ghost quota burn*).
+4. **Isu 4 (`Opsi 1` - `replay_reason` + Snapshot `quota_status`):** Tambah field aditif `replay_reason` pada `DemoStatusResponse`, `AgentRunStartResponse`, & `HitlRejectResponse`, serta snapshot opsional `quota_status: DemoStatusResponse | None = None` pada `AgentRunStartResponse` & `HitlRejectResponse` melalui 1 fungsi builder tunggal `build_demo_status(...)`. Lengkapi respons `429` dan `503` pada OpenAPI.
+
+**Kepatuhan `PRD.md` & `Non-Goals`:**
+- Selaras penuh dengan `FR-13`, `RULE-03`, `RULE-02`, dan `RULE-12`; tidak menambah fitur di luar *In-Scope* (tidak menyentuh UI `frontend/`, tidak menambah Redis/portal terpisah, tidak menyambungkan hook `trigger_agent` di `POST /api/sales-logs`).
+- Klasifikasi Jalur QA: **Jalur 1 (Pure Backend - Zero UI Footprint)** -> Fokus Tier 1-3 (`ruff`, `pytest`, `compileall`, ekspor `docs/api/openapi.json`).
 
 ---
 
-## 2. Konsensus Arsitektur Terkunci (Dari `/design-review #21`)
-1. **Isu 1 — Format `batch_id` Turunan & Atomisitas Konfirmasi (`Opsi 1`):**
-   - Format deterministik aman `varchar(64)`: **`TRF-{target_branch_id[:MAX_TRANSFER_BRANCH_PREFIX_LEN]}-{ticket_id.hex[:8].upper()}`** dengan konstanta `MAX_TRANSFER_BRANCH_PREFIX_LEN = 36` (panjang maksimal `4 + 36 + 1 + 8 = 49 <= 64` karakter; aman untuk transfer berantai dan ID cabang kustom).
-   - Validasi awal `ticket_id` (`404 TRANSFER_TICKET_NOT_FOUND`), `status != "IN_TRANSIT"` (`409 TRANSFER_ALREADY_RECEIVED`), `branch_id` opsional bila tidak cocok `ticket.target_branch_id` (`409 TRANSFER_BRANCH_MISMATCH`), dan `ensure_utc(donor_batch.expires_at) <= now` (`409 BATCH_ALREADY_EXPIRED` sebelum menyentuh tabel `batches`).
-   - Mutasi atomik lewat **Conditional Atomic `UPDATE`** (`WHERE ticket_id = :id AND status = 'IN_TRANSIT'`, `execution_options(synchronize_session=False)`), lalu insert 1 `Batch` baru (`expires_at = donor_expires_at`) + 1 `AuditLog` (`KITCHEN_HEAD`) dalam **1 `db.commit()` atomik**.
-2. **Isu 2 — *Server-Enriched Read Model* (`Opsi 1`):**
-   - Memakai pola **Batch Lookup Dictionary (`IN (...)` maks 3 kueri ringan, 0 N+1)** seragam dengan `hitl_service._enrich_drafts()`: `_enrich_transfer_tickets()` (`Branch` gabungan `source+target`, `Ingredient`, `Batch`) dan `_enrich_purchase_orders()` (`Supplier`, `Branch`, `Ingredient`).
-   - Urutan deterministik: `/transfers` (`IN_TRANSIT` teratas via `case((status == "IN_TRANSIT", 0), else_=1)`, lalu `created_at DESC, ticket_id DESC`); `/purchase-orders` (`created_at DESC, po_id DESC`); `/audit-logs` (`created_at DESC, id DESC`).
-3. **Isu 3 — Kontrak Filter, Array Datar, & Body Opsional (`Opsi 1`):**
-   - Ketiga endpoint `GET` terbuka publik (`RULE-02`) dan mengembalikan array JSON datar `list[...]`; `GET /api/audit-logs` menyertakan `?limit=100` opsional (`ge=1, le=500`).
-   - Query filter enum memakai `_empty_str_to_none` (`OptionalTransferStatus`, `OptionalAuditActorRole`) sehingga string kosong dianggap tanpa filter dan nilai asing ditolak `422 VALIDATION_ERROR`.
-   - `POST /api/logistics/transfers/{ticket_id}/confirm` menerima `payload: Annotated[TransferConfirmRequest | None, Body()] = None` sehingga tanpa body, `{}`, maupun `{"branch_id": "..."}` semua valid.
-4. **Isu 4 — Respons Konfirmasi Kaya & `AuditLog` 9 Kunci (`Opsi 1`):**
-   - Respons `POST .../confirm` memakai `TransferConfirmResponse` (`ticket: TransferTicketResponse`, `created_batch: InventoryBatchResponse`, `audit_log_id: uuid.UUID`, `message: str`).
-   - `AuditLog` mencatat `event_type="TRANSFER_RECEIVED"`, `actor_role="KITCHEN_HEAD"`, `manual_override=False`, dan `metadata_json` 9 kunci JSON-safe (`ticket_id`, `source_branch_id`, `target_branch_id`, `locked_batch_id`, `created_batch_id`, `ingredient_id`, `qty`, `expires_at`, `received_at`).
+## 2. Skema Database & Migrasi Alembic `0003`
+**Verifikasi Live PostgreSQL Neon (`🟢 Verified` via MCP `postgres:query`):**
+Saat ini Neon memiliki 10 tabel operasional (`agent_runs`, `audit_logs`, `batches`, `branches`, `hitl_queue`, `ingredients`, `purchase_orders`, `sales_logs`, `suppliers`, `transfer_tickets`) pada revisi `alembic_version = "0002_add_agent_runs"`.
+
+**2 Tabel Aditif Baru (`backend/migrations/versions/0003_add_demo_quota_tables.py`, `down_revision = "0002_add_agent_runs"`):**
+
+1. **Tabel `demo_sessions` (`DemoSession`):**
+   - `session_token`: `String(128)`, `primary_key=True` (format `demo-<uuid4>`)
+   - `runs_used`: `Integer`, `nullable=False`, `server_default=text("0")`, `CheckConstraint("runs_used >= 0", name="ck_demo_sessions_runs_used_non_negative")`
+   - `last_triggered_at`: `DateTime(timezone=True)`, `nullable=True` *(diperbarui hanya ketika pemicu evaluasi agen baru lolos validasi & cooldown)*
+   - `created_at`: `DateTime(timezone=True)`, `nullable=False`, `server_default=func.now()`
+
+2. **Tabel `daily_quota_usage` (`DailyQuotaUsage`):**
+   - `quota_date_wib`: `Date`, `primary_key=True` *(tanggal kalender WIB `UTC+7`, mis. `2026-12-30`)*
+   - `live_runs_used`: `Integer`, `nullable=False`, `server_default=text("0")`, `CheckConstraint("live_runs_used >= 0", name="ck_daily_quota_usage_live_runs_non_negative")`
+   - `updated_at`: `DateTime(timezone=True)`, `nullable=False`, `server_default=func.now()`
+
+**Aturan Isolasi Reset (`RULE-12` & `RULE-03`):**
+- `DemoSession` dan `DailyQuotaUsage` **DILARANG** dimasukkan ke `RESET_DELETE_ORDER` di `backend/app/seed.py`. `POST /api/demo/reset` tetap hanya mereset 10 tabel simulasi sehingga sesi aktif dan hitungan kuota `Q1` tetap 100% utuh.
 
 ---
 
-## 3. Sisi Gelap & Biaya Laten (*Trade-Off* & Kompromi)
-- **Zero Dependensi & 0 Migrasi DB Baru:** Tidak menambah library di `backend/requirements.txt` maupun migrasi Alembic.
-- **4 *Round-Trip* Kueri Ringan vs 1 SQL Multi-JOIN:** Pola *Batch Lookup* menjaga kode bebas `aliased(Branch)` dan mudah dipakai ulang baik saat `GET` list maupun pasca-`confirm`, dengan harga 3 kueri `IN (...)` kecil berbasis primary key.
-- **Batas `?limit=` Maks `500` pada `GET /api/audit-logs`:** Menjaga muatan respons cepat saat demo; apabila pasca-lomba audit tumbuh ribuan baris tanpa reset, dapat ditambah `offset` tanpa *breaking change*.
+## 3. Kontrak API & Perubahan Skema Pydantic (Aditif / Non-Breaking)
+- **Tipe Baru (`backend/app/schemas.py`):**
+  - `ReplayReason = Literal["SESSION_LIMIT_REACHED", "DAILY_LIMIT_REACHED", "API_KEY_UNAVAILABLE"]`
+- **Pembaruan Skema (100% Backward-Compatible):**
+  - `DemoStatusResponse`: tambah `replay_reason: ReplayReason | None = None`
+  - `AgentRunStartResponse`: tambah `replay_reason: ReplayReason | None = None` dan `quota_status: DemoStatusResponse | None = None`
+  - `HitlRejectResponse`: tambah `replay_reason: ReplayReason | None = None` dan `quota_status: DemoStatusResponse | None = None`
+- **Urutan Penentuan Mode Deterministik (`resolve_run_mode`):**
+  1. `not settings.gemini_api_key.strip()` -> `("REPLAY_MODE", "API_KEY_UNAVAILABLE")`
+  2. `daily_runs_used >= settings.demo_daily_runs_limit` (`40`) -> `("REPLAY_MODE", "DAILY_LIMIT_REACHED")`
+  3. `session_runs_used >= settings.demo_session_runs_limit` (`5`) -> `("REPLAY_MODE", "SESSION_LIMIT_REACHED")`
+  4. Selain itu -> `("LIVE_GEMINI", None)`
+- **Kontrak Error Terstandardisasi:**
+  - `429 Too Many Requests` (`code = "COOLDOWN_ACTIVE"`):
+    ```json
+    {
+      "code": "COOLDOWN_ACTIVE",
+      "message": "Mohon tunggu 7 detik lagi sebelum menjalankan evaluasi agen berikutnya.",
+      "detail": {
+        "retry_after_seconds": 7,
+        "cooldown_seconds": 10
+      }
+    }
+    ```
+  - `503 Service Unavailable` (`code = "DATABASE_UNAVAILABLE"`): ter-sanitasi pada `/api/demo/activate`, `/api/demo/status`, `require_demo_session`, serta seluruh pemicu agen tanpa membocorkan kredensial DB/Gemini.
 
 ---
 
 ## 4. Peta Berkas Terdampak (*Blast Radius*)
 
-### Berkas Baru yang Dibuat (4 Berkas)
-- `backend/app/services/logistics_service.py` — fungsi linear konkret untuk list transfer, list PO, list audit log, helper `_enrich_*()`, `build_received_batch_id()`, dan `confirm_transfer_ticket()`.
-- `backend/app/routers/logistics.py` — *thin router* `/api/logistics` (`GET /transfers`, `GET /purchase-orders`, `POST /transfers/{ticket_id}/confirm`).
-- `backend/app/routers/audit_logs.py` — *thin router* `/api/audit-logs` (`GET ""`).
-- `backend/tests/test_logistics_and_audit_api.py` — rangkaian tes `pytest` mencakup `AC-1` s.d. `AC-4`, `401`, `404`, `409` (`TRANSFER_ALREADY_RECEIVED`, `TRANSFER_BRANCH_MISMATCH`, `BATCH_ALREADY_EXPIRED`), `422`, dan `503 DATABASE_UNAVAILABLE`.
+### A. Berkas Baru (2 File)
+1. `backend/migrations/versions/0003_add_demo_quota_tables.py` (migrasi Alembic aditif 2 tabel kuota)
+2. `backend/tests/test_quota_and_replay_api.py` (suite `pytest` 4 Invariant `Q1` + WIB rollover + Reset preservation)
 
-### Berkas Eksisting yang Dimodifikasi (3 Berkas)
-- `backend/app/schemas.py` — tambahkan enum filter opsional (`TransferTicketStatus`, `OptionalTransferStatus`, `AuditActorRole`, `OptionalAuditActorRole`) dan DTO (`TransferTicketResponse`, `TransferConfirmRequest`, `TransferConfirmResponse`, `PurchaseOrderListItem`, `AuditLogResponse`).
-- `backend/app/main.py` — daftarkan `logistics.router` dan `audit_logs.router`.
-- `docs/api/openapi.json` — diekspor ulang via `backend/.venv/bin/python scripts/export_openapi.py`.
+### B. Berkas Produksi Dimodifikasi (9 File)
+1. `backend/app/models.py` (tambah ORM `DemoSession` & `DailyQuotaUsage`)
+2. `backend/app/config.py` (tambah default `demo_session_runs_limit=5`, `demo_daily_runs_limit=40`, `demo_cooldown_seconds=10`)
+3. `backend/app/schemas.py` (tambah `ReplayReason`, field opsional `replay_reason` & `quota_status`)
+4. `backend/app/demo_session.py` (implementasi penuh DB-only store, helper WIB, cooldown `math.ceil`, penjaga kuota atomik `acquire_agent_run_quota`, dan `build_demo_status`)
+5. `backend/app/dependencies.py` (`require_demo_session` memverifikasi token di `demo_sessions` lewat `Depends(get_db)` + guard `SQLAlchemyError -> db.rollback() + 503`)
+6. `backend/app/main.py` (sambungkan `Depends(get_db)` & `503` pada `/api/demo/activate` & `/api/demo/status`; sambungkan `acquire_agent_run_quota(..., commit=False)` + `429` pada `POST /api/agent/what-if` setelah cek target branch/ingredient)
+7. `backend/app/services/hitl_service.py` (sambungkan `acquire_agent_run_quota(..., commit=False)` pada `replan_stale_hitl_draft` setelah validasi draf stale, dan pada `_reject_and_schedule_replan` sebelum `UPDATE hitl_queue` sehingga penolakan ke-3 & error validasi bebas kuota/cooldown)
+8. `backend/app/routers/hitl.py` (deklarasikan respons `429: {"model": ErrorResponse}` pada `/replan` & `/reject`)
+9. `docs/api/openapi.json` (ekspor ulang otomatis via `python scripts/export_openapi.py`)
 
-### Scope OUT (Dilarang Disentuh pada Issue #21)
-- Seluruh berkas di `frontend/` (`E2-S4b`, `E2-S3b`, `E2-S5b`).
-- `backend/app/models.py`, `backend/migrations/*`, `backend/app/database.py`, `backend/app/demo_session.py`, `backend/tests/conftest.py`.
-- Fitur `E2-S1` (`hitl_service.py` / `agent.py`), `E2-S2` (`execution_service.py`), `E2-S3a/E2-S5a`, dan `E3-S1`.
+### C. Berkas Tes Eksisting Dimodifikasi (6 File - Khusus Penyesuaian Fixture DB-Only & Cooldown)
+1. `backend/tests/conftest.py`:
+   - Tambah `def rollback(self) -> None: return None` pada `FailingSessionStub`.
+   - Ubah fixture `demo_headers(isolated_db_session)` agar memanggil `activate_demo_session(isolated_db_session)` sehingga token nyata tercatat di DB uji.
+   - Tambah `DemoSession` & `DailyQuotaUsage` pada pembersihan setup awal `isolated_db_session` (khusus isolasi tes, bukan di `seed.py`).
+2. `backend/tests/test_demo_and_branches.py`:
+   - Arahkan `test_demo_activate_and_status_lifecycle` dan `test_endpoints_align_with_openapi_baseline_schemas` ke DB uji terisolasi (`api_client` / `seeded_session_factory`) alih-alih tanpa DB override atau `_BranchSessionStub` yang tidak memiliki `add()`/`commit()`, serta tambal `"backend.app.demo_session.get_settings"` dengan `Settings(gemini_api_key="test-key")` di `test_demo_activate_and_status_lifecycle` (baris 149) agar asersi `replay_mode is False` konsisten di lokal maupun CI saat `GEMINI_API_KEY` kosong.
+3. `backend/tests/test_hitl_and_reset_api.py`:
+   - Ganti mutasi `demo_session._ACTIVE_SESSIONS[token] = 3` (baris 533) menjadi pembaruan kolom `DemoSession.runs_used = 3` + `DailyQuotaUsage` di `isolated_db_session`, serta tambahkan `app.dependency_overrides[require_demo_session]` pada tes unit `FailingRollbackSessionStub` agar tetap menguji `rollback()` di lapisan service.
+4. `backend/tests/test_downstream_execution_api.py`:
+   - Tambahkan `app.dependency_overrides[require_demo_session]` pada tes unit `FailingRollbackSessionStub` (baris 730) agar tetap menguji `rollback()` pada webhook service.
+5. `backend/tests/test_hitl_resilience_api.py`:
+   - Arahkan helper `_set_replay_settings` (baris 71-85) ke `"backend.app.demo_session.get_settings"` dengan `demo_cooldown_seconds=0` (dan hapus tambalan usang `"backend.app.services.hitl_service.get_settings"` yang tidak lagi diimpor `hitl_service.py`), tambahkan `demo_cooldown_seconds=0` pada `demo_session.get_settings` di `test_retry_resumes_from_db_checkpoint_after_in_memory_cache_cleared` (baris 736-760) agar `/reject` tepat setelah `what-if` tidak terkena `429`, dan perbaiki tes 503 (baris 943) agar memakai `app.dependency_overrides[require_demo_session]` alih-alih memanggil `/api/demo/activate` tanpa override DB.
+6. `backend/tests/test_agent_sse.py`:
+   - Arahkan ketujuh tambalan `get_settings` (baris `215, 269, 305, 351, 399, 483, 524`) ke `"backend.app.demo_session.get_settings"` (serta setel `demo_cooldown_seconds=0` pada baris `524` untuk 2 panggilan `what-if` berurutan di `test_sse_stream_disconnect_and_missing_master_data_do_not_stick_running`).
 
----
-
-## 5. Rencana Implementasi *Bottom-Up*
-
-> Analogi alur: kita siapkan **formulir kontrak logistik & audit** dulu (`schemas.py`), bangun **mesin layanan dapur & audit** (`logistics_service.py`), pasangkan **loket REST API** (`routers/logistics.py`, `routers/audit_logs.py`, `main.py`), sinkronkan **buku menu OpenAPI** (`openapi.json`), lalu kunci semua skenario dengan **`pytest`**.
-
-### Langkah 1 — Lapisan Skema Kontrak (`backend/app/schemas.py`)
-1. Tambahkan tipe & validator filter opsional (menggunakan `_empty_str_to_none` yang sudah ada):
-   - `TransferTicketStatus = Literal["IN_TRANSIT", "RECEIVED"]`
-   - `OptionalTransferStatus = Annotated[TransferTicketStatus | None, BeforeValidator(_empty_str_to_none)]`
-   - `AuditActorRole = Literal["MANAGER", "KITCHEN_HEAD", "AI_AGENT", "SYSTEM"]`
-   - `OptionalAuditActorRole = Annotated[AuditActorRole | None, BeforeValidator(_empty_str_to_none)]`
-2. Tambahkan DTO Logistik & Audit Log:
-   - `TransferTicketResponse`: `ticket_id: uuid.UUID`, `source_branch_id: str`, `source_branch_name: str`, `target_branch_id: str`, `target_branch_name: str`, `locked_batch_id: str`, `ingredient_id: str`, `ingredient_name: str`, `ingredient_unit: str`, `qty: DecimalNumber`, `status: TransferTicketStatus`, `expires_at: datetime | None = None`, `hours_to_expiry: float | None = None`, `expiry_badge: StockHealthBadge | None = None`, `created_at: datetime`, `received_at: datetime | None = None`.
-   - `TransferConfirmRequest` (`ConfigDict(str_strip_whitespace=True)`): `branch_id: str | None = Field(default=None, max_length=64)` dengan `@field_validator("branch_id", mode="before")` memakai `_empty_str_to_none`.
-   - `TransferConfirmResponse`: `ticket: TransferTicketResponse`, `created_batch: InventoryBatchResponse`, `audit_log_id: uuid.UUID`, `message: str`.
-   - `PurchaseOrderListItem`: `po_id: uuid.UUID`, `supplier_id: str`, `supplier_name: str`, `target_branch_id: str`, `target_branch_name: str`, `ingredient_id: str`, `ingredient_name: str`, `ingredient_unit: str`, `qty: DecimalNumber`, `total_cost_idr: DecimalNumber`, `idempotency_key: uuid.UUID`, `duplicate_prevented: bool`, `status: str`, `created_at: datetime`.
-   - `AuditLogResponse`: `id: uuid.UUID`, `event_type: str`, `actor_role: AuditActorRole`, `summary: str`, `snapshot_timestamp: datetime | None = None`, `idempotency_key: uuid.UUID | None = None`, `manual_override: bool`, `reject_reason: str | None = None`, `metadata_json: dict[str, Any] | None = None`, `created_at: datetime`.
-
-### Langkah 2 — Lapisan Logika Bisnis Linear (`backend/app/services/logistics_service.py`)
-Buat modul fungsi datar tanpa *Repository/Interface* berlapis, mengimpor konstanta/helper siap pakai dari `inventory_service.py` (`TWO_DECIMAL_PLACES`, `ensure_utc`, `compute_hours_to_expiry`, `classify_expiry_badge`) serta mengimpor langsung `TRANSFER_STATUS_IN_TRANSIT` dari `execution_service.py` (*Single Source of Truth*), disertai konstanta lokal bernama jelas (`TRANSFER_STATUS_RECEIVED = "RECEIVED"`, `TRANSFER_RECEIVED_EVENT_TYPE = "TRANSFER_RECEIVED"`, `KITCHEN_HEAD_ACTOR_ROLE = "KITCHEN_HEAD"`, `MAX_TRANSFER_BRANCH_PREFIX_LEN = 36`):
-1. **Helper Normalisasi & ID Batch:**
-   - `_clean_optional_filter(value: str | None) -> str | None`: kembalikan `value.strip()` bila non-kosong, selain itu `None`.
-   - `_optional_utc(dt: datetime | None) -> datetime | None`: kembalikan `ensure_utc(dt) if dt is not None else None` (mencegah `AttributeError` pada kolom nullable `received_at`, `snapshot_timestamp`, dan `donor.expires_at`).
-   - `build_received_batch_id(target_branch_id: str, ticket_id: uuid.UUID) -> str`: `f"TRF-{target_branch_id.strip()[:MAX_TRANSFER_BRANCH_PREFIX_LEN]}-{ticket_id.hex[:8].upper()}"`.
-2. **Helper *Batch Lookup Enrichment* (0 N+1):**
-   - `_enrich_transfer_tickets(db: Session, tickets: list[TransferTicket]) -> list[TransferTicketResponse]`:
-     - Bila kosong → kembalikan `[]`.
-     - Kumpulkan `branch_ids` (`source_branch_id` + `target_branch_id`), `ingredient_ids`, dan `batch_ids` (`locked_batch_id`), lalu muat dalam maksimal 3 kueri `IN (...)`.
-     - Hitung `now = datetime.now(timezone.utc)  # noqa: UP017`, `expires_at = _optional_utc(donor.expires_at if donor is not None else None)`, `hours_to_expiry = compute_hours_to_expiry(expires_at, now)` (bila `expires_at is not None`), dan `expiry_badge = classify_expiry_badge(hours_to_expiry)` (bila `hours_to_expiry is not None`). Normalisasi `created_at` dengan `ensure_utc()` dan `received_at` dengan `_optional_utc()`.
-   - `_enrich_purchase_orders(db: Session, orders: list[PurchaseOrder]) -> list[PurchaseOrderListItem]`:
-     - Bila kosong → kembalikan `[]`.
-     - Kumpulkan `supplier_ids`, `branch_ids`, dan `ingredient_ids` dalam maksimal 3 kueri `IN (...)`, lalu rakit `PurchaseOrderListItem` dengan `ensure_utc(po.created_at)`.
-3. **3 Fungsi Baca Publik (*Read-Only Preview*):**
-   - `list_transfer_tickets(db: Session, target_branch_id: str | None = None, status_filter: TransferTicketStatus | None = None) -> list[TransferTicketResponse]`:
-     - Urutkan `case((TransferTicket.status == TRANSFER_STATUS_IN_TRANSIT, 0), else_=1), TransferTicket.created_at.desc(), TransferTicket.ticket_id.desc()`.
-     - Terapkan filter `target_branch_id` (setelah `_clean_optional_filter`) dan `status_filter`. Bungkus `try ... except SQLAlchemyError` → `503 DATABASE_UNAVAILABLE`.
-   - `list_purchase_orders(db: Session, target_branch_id: str | None = None) -> list[PurchaseOrderListItem]`:
-     - Urutkan `PurchaseOrder.created_at.desc(), PurchaseOrder.po_id.desc()`, filter opsional `target_branch_id`, tangkap `SQLAlchemyError` → `503 DATABASE_UNAVAILABLE`.
-   - `list_audit_logs(db: Session, actor_role: AuditActorRole | None = None, event_type: str | None = None, limit: int = 100) -> list[AuditLogResponse]`:
-     - Urutkan `AuditLog.created_at.desc(), AuditLog.id.desc()`, filter opsional `actor_role` & `event_type` (`_clean_optional_filter`), batasi `.limit(limit)`, normalisasi `created_at` via `ensure_utc()` dan `snapshot_timestamp` via `_optional_utc()`, tangkap `SQLAlchemyError` → `503 DATABASE_UNAVAILABLE`.
-4. **Fungsi Mutasi Atomik `confirm_transfer_ticket(db: Session, ticket_id: uuid.UUID, branch_id: str | None = None) -> TransferConfirmResponse`:**
-   - Bungkus seluruh blok dalam `try ... except ApiError: db.rollback(); raise ... except IntegrityError: db.rollback(); raise ... except SQLAlchemyError as exc: db.rollback(); raise ApiError(503, "DATABASE_UNAVAILABLE", ...) from exc`:
-     1. Ambil `ticket = db.get(TransferTicket, ticket_id)`; jika `None` → lempar `ApiError(404, "TRANSFER_TICKET_NOT_FOUND", ...)`.
-     2. Tangkap `current_status = ticket.status` sebelum mutasi; jika `current_status != TRANSFER_STATUS_IN_TRANSIT` → lempar `ApiError(409, "TRANSFER_ALREADY_RECEIVED", ..., detail={"ticket_id": str(ticket_id), "current_status": current_status})`.
-     3. Normalisasi `requested_branch = _clean_optional_filter(branch_id)`; jika `requested_branch is not None and requested_branch != ticket.target_branch_id` → lempar `ApiError(409, "TRANSFER_BRANCH_MISMATCH", ..., detail={"ticket_id": str(ticket_id), "expected_branch_id": ticket.target_branch_id, "requested_branch_id": requested_branch})`.
-     4. Ambil `donor_batch = db.get(Batch, ticket.locked_batch_id)`; jika `donor_batch is None` → lempar `ApiError(409, "DONOR_BATCH_NOT_FOUND", ...)`.
-     5. Ambil `now = datetime.now(timezone.utc)  # noqa: UP017` dan `donor_expires_at = ensure_utc(donor_batch.expires_at)`. Jika `donor_expires_at <= now` → lempar `ApiError(409, "BATCH_ALREADY_EXPIRED", ..., detail={"ticket_id": str(ticket_id), "locked_batch_id": ticket.locked_batch_id, "expires_at": donor_expires_at.isoformat()})`.
-     6. Jalankan Conditional Atomic `UPDATE`:
-        `update(TransferTicket).where(TransferTicket.ticket_id == ticket_id, TransferTicket.status == TRANSFER_STATUS_IN_TRANSIT).values(status=TRANSFER_STATUS_RECEIVED, received_at=now).execution_options(synchronize_session=False)`.
-        Jika `(update_res.rowcount or 0) != 1` → lempar `ApiError(409, "TRANSFER_ALREADY_RECEIVED", ...)`.
-     7. Panggil `db.refresh(ticket)`.
-     8. Buat `new_batch_id = build_received_batch_id(ticket.target_branch_id, ticket.ticket_id)` dan `received_qty = ticket.qty.quantize(TWO_DECIMAL_PLACES, rounding=ROUND_HALF_UP)`; sisipkan `Batch(batch_id=new_batch_id, branch_id=ticket.target_branch_id, ingredient_id=ticket.ingredient_id, remaining_qty=received_qty, received_at=now, expires_at=donor_expires_at)` + `db.flush()`.
-     9. Enrich `enriched_ticket = _enrich_transfer_tickets(db, [ticket])[0]`, susun `created_batch_dto = InventoryBatchResponse(...)` dengan `hours_to_expiry` & `status_badge` aktual.
-     10. Sisipkan 1 `AuditLog(event_type=TRANSFER_RECEIVED_EVENT_TYPE, actor_role=KITCHEN_HEAD_ACTOR_ROLE, summary=..., snapshot_timestamp=None, idempotency_key=None, manual_override=False, reject_reason=None, metadata_json={9 kunci JSON-safe})`, `db.flush()`, tangkap `audit_log_id = audit_log.id` sebelum commit.
-     11. Jalankan **1 `db.commit()` atomik** lalu kembalikan `TransferConfirmResponse`.
-
-### Langkah 3 — Lapisan Router FastAPI & Kontrak OpenAPI (`routers/logistics.py`, `routers/audit_logs.py`, `main.py`, `openapi.json`)
-1. **`backend/app/routers/logistics.py`:** `APIRouter(prefix="/api/logistics", tags=["Logistics & Audit"])`
-   - `GET /transfers` (`operation_id="listLogisticsTransfers"`, query `target_branch_id: Annotated[str | None, Query()] = None`, `status: Annotated[OptionalTransferStatus, Query()] = None`, responses `422`/`503`).
-   - `GET /purchase-orders` (`operation_id="listLogisticsPurchaseOrders"`, query `target_branch_id: Annotated[str | None, Query()] = None`, responses `503`).
-   - `POST /transfers/{ticket_id}/confirm` (`operation_id="confirmLogisticsTransfer"`, `dependencies=[Depends(require_demo_session)]`, body opsional `payload: Annotated[TransferConfirmRequest | None, Body()] = None`, responses `401`/`404`/`409`/`422`/`503`).
-2. **`backend/app/routers/audit_logs.py`:** `APIRouter(prefix="/api/audit-logs", tags=["Logistics & Audit"])`
-   - `GET ""` (`operation_id="listAuditLogs"`, query `actor_role: Annotated[OptionalAuditActorRole, Query()] = None`, `event_type: Annotated[str | None, Query()] = None`, `limit: Annotated[int, Query(ge=1, le=500)] = 100`, responses `422`/`503`).
-3. **`backend/app/main.py`:** Impor dan daftarkan `app.include_router(logistics.router)` serta `app.include_router(audit_logs.router)`.
-4. **Ekspor Kontrak OpenAPI:** Jalankan `backend/.venv/bin/python scripts/export_openapi.py` untuk memperbarui & memvalidasi `docs/api/openapi.json`.
-
-### Langkah 4 — Lapisan Tes Backend (`backend/tests/test_logistics_and_audit_api.py`)
-Tulis suite `pytest` terisolasi (`api_client`, `isolated_db_session`, `demo_headers`, `FailingRollbackSessionStub`) yang mencakup:
-1. `test_get_logistics_and_audit_logs_public_read_only_and_ordering` (`AC-1`): akses tanpa `X-Demo-Session` → `200`; verifikasi urutan `IN_TRANSIT` di atas `RECEIVED` pada `/transfers`, `created_at DESC` pada `/purchase-orders` & `/audit-logs`, serta nama master & `expires_at` ter-enrich.
-2. `test_logistics_and_audit_logs_filters_and_empty_query_normalization` (`AC-2`): filter `target_branch_id`, `status` (termasuk `?status=` kosong → semua, `?status=BAD` → `422`), `actor_role` (`?actor_role=` kosong → semua, `?actor_role=HACKER` → `422`), `event_type`, dan `limit`.
-3. `test_confirm_transfer_in_transit_to_received_creates_fefo_batch_and_audit_log` (`AC-3`): uji konfirmasi tanpa body & dengan body `{"branch_id": "CBG-A"}`, tiket berubah `RECEIVED` + `received_at` terisi, `Batch` baru `TRF-CBG-A-...` muncul di `GET /api/batches?branch_id=CBG-A` dengan `expires_at` persis sama dengan donor, dan tepat 1 `AuditLog` (`TRANSFER_RECEIVED`, `actor_role="KITCHEN_HEAD"`, 9 kunci `metadata_json`).
-4. `test_confirm_transfer_error_paths_401_404_and_409_guards` (`AC-4`): tanpa `X-Demo-Session` (`401`), `ticket_id` hilang (`404 TRANSFER_TICKET_NOT_FOUND`), `ticket_id` bukan UUID (`422`), konfirmasi ulang tiket `RECEIVED` (`409 TRANSFER_ALREADY_RECEIVED`, 0 batch baru & 0 audit tambahan), `branch_id` beda (`409 TRANSFER_BRANCH_MISMATCH`), dan `donor_batch.expires_at <= now` (`409 BATCH_ALREADY_EXPIRED`).
-5. `test_logistics_and_audit_endpoints_sanitize_503_database_errors` (OWASP): `FailingRollbackSessionStub` pada seluruh 4 endpoint → `503 DATABASE_UNAVAILABLE` tanpa kebocoran kredensial (+ `rollback() == True` saat mutasi).
+### D. Berkas Dilarang Disentuh
+- Seluruh `frontend/` (Fase 2 `E3-S1b`).
+- `backend/app/seed.py` (`RESET_DELETE_ORDER` tidak boleh menghapus `DemoSession` / `DailyQuotaUsage`).
 
 ---
 
-## 6. Matriks Verifikasi & Kriteria Kelayakan (*Four-Tier Quality Gate*)
-- **Tier 1 (Lint & Static AST):** `backend/.venv/bin/ruff check backend` → 0 error, 0 warning.
-- **Tier 2 (Automated Tests):** `backend/.venv/bin/python -m pytest backend/tests/test_logistics_and_audit_api.py backend/tests/test_downstream_execution_api.py backend/tests/test_hitl_and_reset_api.py backend/tests/test_inventory_pos_api.py backend/tests/test_master_data_api.py backend/tests/test_demo_and_branches.py backend/tests/test_health.py backend/tests/test_seed_idempotency.py backend/tests/test_tools_deterministic.py` → 100% lulus.
-- **Tier 3 (Compile & OpenAPI Sanity):** `backend/.venv/bin/python -m compileall -q backend/app` (exit code 0) + `backend/.venv/bin/python scripts/export_openapi.py --validate` (`[OK]` memuat 4 operasi baru).
-- **Tier 4 (Visual Regression):** **BYPASS** (*Pure Backend — Zero UI Footprint*).
+## 5. Urutan Implementasi *Bottom-Up* (Profil `academic` - Linear & Konkret)
+
+### Tahap 1: Lapisan Model & Migrasi Database
+1. Tambahkan `Date` ke import SQLAlchemy di `backend/app/models.py`, lalu definisikan kelas ORM `DemoSession` dan `DailyQuotaUsage` dengan `CheckConstraint >= 0`.
+2. Buat `backend/migrations/versions/0003_add_demo_quota_tables.py` (`revision = "0003_add_demo_quota_tables"`, `down_revision = "0002_add_agent_runs"`) dengan fungsi `upgrade()` dan `downgrade()` yang bersih.
+
+### Tahap 2: Lapisan Konfigurasi & Skema Pydantic
+1. Di `backend/app/config.py`, tambahkan 3 field pada `Settings`:
+   - `demo_session_runs_limit: int = 5`
+   - `demo_daily_runs_limit: int = 40`
+   - `demo_cooldown_seconds: int = 10`
+2. Di `backend/app/schemas.py`, tambahkan `ReplayReason` dan field opsional `replay_reason` / `quota_status` pada `DemoStatusResponse`, `AgentRunStartResponse`, dan `HitlRejectResponse`.
+
+### Tahap 3: Lapisan Logika Penjaga Kuota (`backend/app/demo_session.py`)
+Tulis fungsi datar dan mudah dibaca (tanpa class abstrak atau Repository berlapis):
+1. **Helper Token, Waktu, & Status:**
+   - `_normalize_session_token(raw: str | None) -> str` (trim spasi tepi seragam untuk `is_demo_session_active`, `get_demo_status`, `acquire_agent_run_quota`, `require_demo_session`, dan `post_agent_what_if`).
+   - `WIB_TZ = timezone(timedelta(hours=7))`
+   - `_utc_now() -> datetime` & `_ensure_utc(dt: datetime) -> datetime`
+   - `get_today_wib(now: datetime | None = None) -> date`
+   - `compute_cooldown_remaining_seconds(last_triggered_at: datetime | None, now: datetime, cooldown_seconds: int) -> int` (mengembalikan `0` jika `cooldown_seconds <= 0` atau belum pernah dipicu; menghitung `elapsed = max(0.0, (now - _ensure_utc(last_triggered_at)).total_seconds())`, jika `remaining <= 0` kembalikan `0`, selain itu `max(1, math.ceil(remaining))`).
+   - `resolve_run_mode(session_runs_used: int, daily_runs_used: int, settings: Settings) -> tuple[AgentRunMode, ReplayReason | None]`
+   - `build_demo_status(*, session_active: bool, session_runs_used: int, daily_runs_used: int, cooldown_remaining_seconds: int, settings: Settings) -> DemoStatusResponse`
+2. **Operasi DB Persisten:**
+   - `is_demo_session_active(db: Session, session_token: str | None) -> bool`: helper ringan bersama untuk `require_demo_session` dan `post_agent_what_if`; menormalisasi token via `_normalize_session_token` lalu melakukan 1 lookup PK `db.get(DemoSession, token)` tanpa merakit objek `DemoStatusResponse` sia-sia (bungkus `SQLAlchemyError` -> `db.rollback()` + `ApiError(503, "DATABASE_UNAVAILABLE", ...)`).
+   - `activate_demo_session(db: Session, *, now: datetime | None = None) -> DemoActivateResponse`: buat baris `DemoSession(session_token=f"demo-{uuid.uuid4()}", runs_used=0, last_triggered_at=None)`, baca `daily_runs_used` hari WIB ini, `db.commit()`, dan kembalikan `DemoActivateResponse`. Bungkus `SQLAlchemyError` -> `db.rollback()` + `ApiError(503, "DATABASE_UNAVAILABLE", ...)`.
+   - `get_demo_status(session_token: str | None, db: Session, *, now: datetime | None = None) -> DemoStatusResponse`: normalisasi token via `_normalize_session_token`, selalu baca `daily_runs_used` hari WIB ini dari `daily_quota_usage`; jika token non-kosong ditemukan di `demo_sessions`, isi `session_active=True`, `runs_used`, dan `cooldown_remaining_seconds`; jika tidak, `session_active=False` namun tetap melaporkan `daily_runs_used`, `replay_mode`, dan `replay_reason` global. Bungkus `SQLAlchemyError` -> `db.rollback()` + `ApiError(503, ...)`.
+   - `QuotaDecision` (`@dataclass(frozen=True)`): `mode: AgentRunMode`, `replay_reason: ReplayReason | None`, `quota_status: DemoStatusResponse`.
+   - `_get_or_create_daily_quota(db: Session, quota_date_wib: date, now: datetime) -> DailyQuotaUsage`: cek `db.get(DailyQuotaUsage, quota_date_wib)`; jika belum ada, buat dalam `with db.begin_nested():` dengan fallback `IntegrityError` re-read agar aman pada pergantian hari.
+   - `acquire_agent_run_quota(db: Session, session_token: str, *, now: datetime | None = None, commit: bool = False) -> QuotaDecision`:
+     1. Normalisasi token via `_normalize_session_token` lalu ambil `DemoSession` dari DB (`db.get`); bila tidak ada -> `ApiError(401, "DEMO_SESSION_REQUIRED", ...)`.
+     2. Hitung `cooldown_remaining`; bila `> 0` -> `ApiError(429, "COOLDOWN_ACTIVE", message=f"Mohon tunggu {cooldown_remaining} detik lagi sebelum menjalankan evaluasi agen berikutnya.", detail={"retry_after_seconds": cooldown_remaining, "cooldown_seconds": settings.demo_cooldown_seconds})`.
+     3. Baca baris harian saat ini `daily = db.get(DailyQuotaUsage, today_wib)` (`daily_used = daily.live_runs_used if daily is not None else 0`) **tanpa** menulis baris baru dulu.
+     4. Panggil `resolve_run_mode(session.runs_used, daily_used, settings)`.
+     5. Setel `session.last_triggered_at = current_now`.
+     6. Jika `mode == "LIVE_GEMINI"`: bila `daily is None`, panggil `_get_or_create_daily_quota(db, today_wib, current_now)`; lalu `session.runs_used += 1`, `daily.live_runs_used += 1`, `daily.updated_at = current_now`, `daily_used = daily.live_runs_used`. *(Pada `REPLAY_MODE`, nol insert/update ke `daily_quota_usage`.)*
+     7. `db.flush()` (dan `db.commit()` hanya jika `commit=True`).
+     8. Kembalikan `QuotaDecision` dengan `quota_status` hasil `build_demo_status(...)` pasca-mutasi, menghitung `cooldown_remaining_seconds` secara konsisten lewat `compute_cooldown_remaining_seconds(session.last_triggered_at, current_now, settings.demo_cooldown_seconds)`.
+   - `clear_demo_sessions(db: Session | None = None) -> None`: jika `db is not None`, hapus baris `DemoSession` & `DailyQuotaUsage` (khusus utilitas tes); jika `db is None`, no-op aman untuk kompatibilitas fixture lama.
+
+### Tahap 4: Lapisan Dependency & Integrasi 3 Titik Pemicu
+1. `backend/app/dependencies.py`:
+   - `require_demo_session(db: Annotated[Session, Depends(get_db)], x_demo_session: Annotated[str | None, Header(alias="X-Demo-Session")] = None) -> str`:
+     - Normalisasi token via `_normalize_session_token(x_demo_session)`; jika kosong atau `not is_demo_session_active(db, token)` -> `ApiError(401, "DEMO_SESSION_REQUIRED", ...)`. (Kegagalan DB sudah ditangani ter-sanitasi `db.rollback()` + `503` oleh `is_demo_session_active`.)
+2. `backend/app/main.py`:
+   - `/api/demo/activate` & `/api/demo/status`: suntikkan `db: Annotated[Session, Depends(get_db)]`, deklarasikan `responses={503: {"model": ErrorResponse}}`.
+   - `POST /api/agent/what-if`: deklarasikan `429: {"model": ErrorResponse}`; normalisasi `token = _normalize_session_token(x_demo_session)` dan verifikasi via `is_demo_session_active(db, token)` (`401 UNAUTHORIZED_DEMO` jika tidak aktif), validasi `Branch` & `Ingredient` (`404`), lalu dalam blok `try` panggil `quota_decision = acquire_agent_run_quota(db=db, session_token=token, commit=False)` diikuti `create_agent_run(..., session_token=token, mode=quota_decision.mode, db=db, commit=True)` (1 transaksi atomik; tangkap `ApiError` untuk `db.rollback(); raise` agar `429` dirender oleh global handler, dan `SQLAlchemyError` -> `db.rollback()` + `503`). Kembalikan `AgentRunStartResponse` dengan `replay_reason` & `quota_status`.
+   - `POST /api/agent/runs/{run_id}/retry`: tidak berubah logika kuota -> tetap 100% gratis & bebas cooldown!
+3. `backend/app/services/hitl_service.py` & `backend/app/routers/hitl.py`:
+   - Hapus import usang `get_settings` dan penentuan `mode` manual di `_build_replan_context` (kembalikan `(replan_request, inherited_constraints)` saja; mode tunggal berasal dari `acquire_agent_run_quota`). Perbarui pula komentar usang `_ACTIVE_SESSIONS` pada `execute_demo_reset` (baris 1351) agar merujuk ke tabel `demo_sessions` & `daily_quota_usage`.
+   - Di `replan_stale_hitl_draft`: setelah validasi `draft is not None` & `draft.status == "STALE_REPLAN_REQUIRED"`, panggil `quota_decision = acquire_agent_run_quota(db=db, session_token=session_token, commit=False)` lalu `create_agent_run(..., mode=quota_decision.mode, db=db, commit=True)` dan kembalikan `AgentRunStartResponse` lengkap (`replay_reason`, `quota_status`).
+   - Di `_reject_and_schedule_replan`: panggil `quota_decision = acquire_agent_run_quota(db=db, session_token=session_token, commit=False)` **sebelum** `UPDATE hitl_queue`, lanjutkan `UPDATE`, `create_agent_run(..., commit=False)`, `AuditLog`, dan 1x `db.commit()`, lalu kembalikan `HitlRejectResponse` lengkap (`replay_reason`, `quota_status`).
+   - Di `_reject_at_replan_limit` (penolakan ke-3, baris 1218): tidak menyentuh `acquire_agent_run_quota` sama sekali (`replay_reason=None`, `quota_status=None`).
+   - Di `backend/app/routers/hitl.py`: tambahkan `429: {"model": ErrorResponse}` pada dekorator `/replan` dan `/reject`.
+
+### Tahap 5: Lapisan Tes Backend (`pytest` - Red Phase `/tdd` lalu Green `/execute`)
+1. Perbarui 6 berkas tes eksisting sesuai daftar *Blast Radius* Seksi 4C.
+2. Buat `backend/tests/test_quota_and_replay_api.py` dengan **10 kasus uji terukur (`T2`)**:
+   - **Tes 1 (Persistensi DB & Status Publik):** `GET /api/demo/status` tanpa header membaca `daily_runs_used` WIB aktual; aktivasi menulis baris nyata ke `demo_sessions`; sesi tetap valid meski modul di-reload (tanpa RAM state).
+   - **Tes 2 (Batas 5 Run/Sesi -> Auto-Replay `SESSION_LIMIT_REACHED`):** Jalankan 5 run `LIVE_GEMINI` (dengan jam uji melompat `+11s` antar run) -> `session_runs_used=5`, `daily_runs_used=5`, `replay_mode=True`, `replay_reason="SESSION_LIMIT_REACHED"`; run ke-6 sukses `202` dalam `REPLAY_MODE` (`0` panggilan Gemini, `session_runs_used` tetap `5`, `daily_runs_used` tetap `5`).
+   - **Tes 3 (Batas 40 Run/Hari WIB -> Auto-Replay `DAILY_LIMIT_REACHED`):** Isi `daily_quota_usage` hari WIB ini ke `39`, jalankan run ke-40 (`LIVE_GEMINI`, counter menjadi `40`), lalu sesi baru yang belum pernah run (`0/5`) memicu run ke-41 -> otomatis `REPLAY_MODE` dengan `replay_reason="DAILY_LIMIT_REACHED"` dan `GET /api/demo/status` publik ikut menampilkan `replay_mode=True` & `replay_reason="DAILY_LIMIT_REACHED"`.
+   - **Tes 4 (Pergantian Hari 00:00 WIB `UTC+7`):** Pada `2026-12-30 23:59:55 WIB` (`16:59:55 UTC`) kuota harian `40/40` -> `REPLAY_MODE`; saat jam uji maju ke `2026-12-31 00:00:05 WIB` (`17:00:05 UTC`), `GET /api/demo/status` otomatis melaporkan `daily_runs_used=0`, `replay_mode=False`, dan pemicu baru kembali berjalan `LIVE_GEMINI`.
+   - **Tes 5 (Prioritas `API_KEY_UNAVAILABLE`):** Saat `GEMINI_API_KEY=""`, pemicu berjalan `REPLAY_MODE` dengan `replay_reason="API_KEY_UNAVAILABLE"` tanpa memotong `session_runs_used` maupun `daily_runs_used`, tetapi tetap menyetel `last_triggered_at` untuk cooldown.
+   - **Tes 6 (Cooldown 10 Detik Seragam di Live & Replay + Pembulatan `ceil`):** Klik ke-2 di `T+3.2s` ditolak `429 COOLDOWN_ACTIVE` (`retry_after_seconds=7`); di `T+9.6s` ditolak `429` (`retry_after_seconds=1`, bukan `0`); di `T+10.0s` lolos `202`; perilaku `429` identik berlaku saat sudah di `REPLAY_MODE`, dan juga berlaku pada `/replan` serta `/reject` ke-1/ke-2 (tanpa mengubah status draf `PENDING_APPROVAL` saat `/reject` kena `429`).
+   - **Tes 7 (Bebas Error-Burn & Penolakan ke-3 Bebas Kuota/Cooldown):** Error `401`, `404` (`BRANCH_NOT_FOUND`), `422` (payload invalid), `409` (`/replan` non-stale), serta penolakan ke-3 (`reject_count == 2 -> 3`, mode penyesuaian manual) tidak memotong kuota dan tidak memicu atau terblokir oleh cooldown 10 detik.
+   - **Tes 8 (Retry Pemulihan Gratis):** Run `FAILED` pada `POST /api/agent/runs/{run_id}/retry` tetap sukses `202` di tengah cooldown `T+1s` sekalipun sesi sudah `5/5` dan harian `40/40`, dengan `0` penambahan counter.
+   - **Tes 9 (Ketahanan `POST /api/demo/reset` & Atomisitas Rollback):** Pasca-`POST /api/demo/reset`, 10 tabel simulasi kembali ke baseline sementara `demo_sessions` (`session_active=True`, `runs_used`, `last_triggered_at`) dan `daily_quota_usage` (`live_runs_used`) 100% utuh. Jika `create_agent_run` gagal (`SQLAlchemyError`), rollback membatalkan kenaikan kuota (`0` *ghost quota burn*).
+   - **Tes 10 (Sanitasi 503 & Kontrak OpenAPI):** Kegagalan DB pada `/api/demo/activate`, `/api/demo/status`, dan `require_demo_session` mengembalikan `503 DATABASE_UNAVAILABLE` tanpa kebocoran kredensial, serta `docs/api/openapi.json` memuat `replay_reason`, `quota_status`, `429`, dan `503`.
+
+### Tahap 6: Migrasi Neon, Ekspor OpenAPI, & Quality Gates
+1. Jalankan `alembic upgrade head` pada PostgreSQL Neon (dan verifikasi 12 tabel + revisi `0003_add_demo_quota_tables` via MCP PostgreSQL).
+2. Ekspor ulang kontrak: `python scripts/export_openapi.py`.
+3. Jalankan Tier 1-3 penuh: `ruff check backend`, `pytest backend/tests`, `python -m compileall backend/app`.
+
+---
+
+## 6. Sisi Gelap & Biaya Laten (*Trade-Off Disclosure*)
+- **Latensi Query Tambahan:** Setiap request mutasi terautentikasi menambah 1 lookup primary-key sangat ringan ke tabel `demo_sessions` (`O(1)` via PK index), dan setiap pemicu agen menambah 1 lookup PK ke `daily_quota_usage`. Beban ini sangat kecil (< 2 ms) dan jauh lebih aman dibanding menyimpan sesi di RAM container PaaS.
+- **Ketergantungan Migrasi Deploy:** Saat deploy ke Railway/Render, `alembic upgrade head` wajib dijalankan pada database Neon sebelum versi kode baru menerima trafik agar tabel `demo_sessions` & `daily_quota_usage` sudah tersedia.
+- **Beban Pemeliharaan Tes:** Penyesuaian 6 file tes eksisting di Tahap 5 adalah biaya satu kali agar seluruh suite tes jujur terhadap arsitektur DB-only tanpa menyisakan *dead memory mirror* di kode produksi.

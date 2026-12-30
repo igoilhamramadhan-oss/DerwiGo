@@ -34,6 +34,7 @@ from sqlalchemy.exc import OperationalError
 from backend.app import agent, demo_session, models, tools
 from backend.app.config import Settings
 from backend.app.database import get_db, get_session_factory
+from backend.app.dependencies import require_demo_session
 from backend.app.main import app
 from backend.app.models import (
     AuditLog,
@@ -69,17 +70,14 @@ def _activate_demo_headers(client: TestClient) -> dict[str, str]:
 
 
 def _set_replay_settings(monkeypatch: pytest.MonkeyPatch) -> None:
+    replay_settings = Settings(gemini_api_key="", demo_cooldown_seconds=0)
     monkeypatch.setattr(
-        "backend.app.main.get_settings",
-        lambda: Settings(gemini_api_key=""),
+        "backend.app.demo_session.get_settings",
+        lambda: replay_settings,
     )
     monkeypatch.setattr(
         "backend.app.agent.get_settings",
-        lambda: Settings(gemini_api_key=""),
-    )
-    monkeypatch.setattr(
-        "backend.app.services.hitl_service.get_settings",
-        lambda: Settings(gemini_api_key=""),
+        lambda: replay_settings,
     )
 
 
@@ -733,18 +731,18 @@ def test_retry_resumes_from_db_checkpoint_after_in_memory_cache_cleared(
 ) -> None:
     _override_db_dependencies(seeded_session_factory)
     secret_key = "AIzaSy-RETRY-SECRET-TEST"
+    retry_settings = Settings(
+        gemini_api_key=secret_key,
+        gemini_model="gemini-2.5-flash",
+        demo_cooldown_seconds=0,
+    )
     monkeypatch.setattr(
-        "backend.app.main.get_settings",
-        lambda: Settings(gemini_api_key=secret_key, gemini_model="gemini-2.5-flash"),
+        "backend.app.demo_session.get_settings",
+        lambda: retry_settings,
     )
     monkeypatch.setattr(
         "backend.app.agent.get_settings",
-        lambda: Settings(gemini_api_key=secret_key, gemini_model="gemini-2.5-flash"),
-    )
-    monkeypatch.setattr(
-        "backend.app.services.hitl_service.get_settings",
-        lambda: Settings(gemini_api_key=secret_key, gemini_model="gemini-2.5-flash"),
-        raising=False,
+        lambda: retry_settings,
     )
 
     client = TestClient(app)
@@ -942,7 +940,7 @@ def test_all_new_mutation_endpoints_require_demo_session_while_run_status_is_pub
 
 def test_db_failure_returns_sanitized_503_without_leaking_credentials() -> None:
     client = TestClient(app)
-    headers = _activate_demo_headers(client)
+    headers = {"X-Demo-Session": "demo-failing-test"}
     sample_draft_id = uuid.uuid4()
     sample_run_id = uuid.uuid4()
 
@@ -980,6 +978,7 @@ def test_db_failure_returns_sanitized_503_without_leaking_credentials() -> None:
     for method, url, body, expect_rollback in cases:
         stub = FailingRollbackSessionStub()
         app.dependency_overrides[get_db] = _make_failing_override(stub)
+        app.dependency_overrides[require_demo_session] = lambda: "demo-failing-test"
         resp = (
             client.get(url)
             if method == "GET"

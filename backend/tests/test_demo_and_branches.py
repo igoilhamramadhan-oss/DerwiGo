@@ -9,8 +9,10 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
+import pytest
 from fastapi.testclient import TestClient
 
+from backend.app.config import Settings
 from backend.app.database import get_db
 from backend.app.main import app
 
@@ -133,13 +135,16 @@ def test_list_branches_returns_503_error_response_when_db_fails(
     assert "Traceback" not in raw_body
 
 
-def test_demo_activate_and_status_lifecycle() -> None:
-    from backend.app.demo_session import clear_demo_sessions
+def test_demo_activate_and_status_lifecycle(
+    api_client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        "backend.app.demo_session.get_settings",
+        lambda: Settings(gemini_api_key="test-key"),
+    )
 
-    clear_demo_sessions()
-    client = TestClient(app)
-
-    initial_status = client.get("/api/demo/status")
+    initial_status = api_client.get("/api/demo/status")
     assert initial_status.status_code == 200
     initial_data = initial_status.json()
     assert initial_data["session_active"] is False
@@ -148,7 +153,7 @@ def test_demo_activate_and_status_lifecycle() -> None:
     assert initial_data["daily_runs_limit"] == 40
     assert initial_data["replay_mode"] is False
 
-    activated = client.post("/api/demo/activate")
+    activated = api_client.post("/api/demo/activate")
     assert activated.status_code == 200
     activate_data = activated.json()
     token = activate_data["session_token"]
@@ -158,38 +163,26 @@ def test_demo_activate_and_status_lifecycle() -> None:
     assert activate_data["status"]["session_active"] is True
     assert activate_data["status"]["session_runs_limit"] == 5
 
-    active_status = client.get("/api/demo/status", headers={"X-Demo-Session": token})
+    active_status = api_client.get("/api/demo/status", headers={"X-Demo-Session": token})
     assert active_status.status_code == 200
     assert active_status.json()["session_active"] is True
 
-    invalid_status = client.get(
+    invalid_status = api_client.get(
         "/api/demo/status", headers={"X-Demo-Session": "invalid-token-xyz"}
     )
     assert invalid_status.status_code == 200
     assert invalid_status.json()["session_active"] is False
 
-    clear_demo_sessions()
 
-
-def test_endpoints_align_with_openapi_baseline_schemas() -> None:
-    from backend.app.demo_session import clear_demo_sessions
-
-    clear_demo_sessions()
+def test_endpoints_align_with_openapi_baseline_schemas(
+    api_client: TestClient,
+) -> None:
     spec = json.loads(OPENAPI_PATH.read_text(encoding="utf-8"))
     schemas = spec["components"]["schemas"]
 
-    def _override_get_db() -> Generator[Any, None, None]:
-        yield _BranchSessionStub(_sample_branch_rows())
-
-    app.dependency_overrides[get_db] = _override_get_db
-    try:
-        client = TestClient(app)
-        branches_payload = client.get("/api/branches").json()
-        activate_payload = client.post("/api/demo/activate").json()
-        status_payload = client.get("/api/demo/status").json()
-    finally:
-        app.dependency_overrides.clear()
-        clear_demo_sessions()
+    branches_payload = api_client.get("/api/branches").json()
+    activate_payload = api_client.post("/api/demo/activate").json()
+    status_payload = api_client.get("/api/demo/status").json()
 
     for required_field in schemas["BranchSummary"]["required"]:
         assert required_field in branches_payload[0]

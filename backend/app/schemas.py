@@ -33,6 +33,11 @@ WhatIfScenarioCode = Literal[
     "CUSTOM",
 ]
 AgentRunMode = Literal["LIVE_GEMINI", "REPLAY_MODE"]
+ReplayReason = Literal[
+    "SESSION_LIMIT_REACHED",
+    "DAILY_LIMIT_REACHED",
+    "API_KEY_UNAVAILABLE",
+]
 AgentRunStatus = Literal["PENDING", "RUNNING", "FAILED", "INTERRUPTED_HITL"]
 AgentToolName = Literal[
     "audit_inventory_and_pos",
@@ -103,6 +108,7 @@ class DemoStatusResponse(BaseModel):
     daily_runs_limit: int
     cooldown_remaining_seconds: int
     replay_mode: bool
+    replay_reason: ReplayReason | None = None
 
 
 class DemoActivateResponse(BaseModel):
@@ -314,6 +320,8 @@ class AgentRunStartResponse(BaseModel):
     stream_url: str
     mode: AgentRunMode
     checkpoint_step: int = Field(default=0, ge=0, le=5)
+    replay_reason: ReplayReason | None = None
+    quota_status: DemoStatusResponse | None = None
 
 
 class AgentTraceEvent(BaseModel):
@@ -442,6 +450,8 @@ class HitlRejectResponse(BaseModel):
     replan_run_id: uuid.UUID | None = None
     stream_url: str | None = None
     mode: AgentRunMode | None = None
+    replay_reason: ReplayReason | None = None
+    quota_status: DemoStatusResponse | None = None
     message: str
 
 

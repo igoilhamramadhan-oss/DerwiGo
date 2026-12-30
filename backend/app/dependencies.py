@@ -1,19 +1,13 @@
-"""Shared FastAPI dependencies & domain error primitives for DerwiGo.
-
-Modul ini menyatukan:
-1. `ApiError`: exception ringan untuk memetakan error bisnis (401/404/409/503) ke format
-   JSON standar `ErrorResponse {code, message, detail}` di `backend/app/main.py`.
-2. `require_demo_session`: guard terpusat untuk seluruh endpoint mutasi (`POST`/`PUT`/`DELETE`)
-   sesuai RULE-02, terhubung langsung ke store sesi resmi `backend/app/demo_session.py` (E1-S2).
-"""
+"""Shared FastAPI dependencies & domain error primitives for DerwiGo."""
 
 from __future__ import annotations
 
 from typing import Annotated, Any
 
-from fastapi import Header
+from fastapi import Depends, Header
+from sqlalchemy.orm import Session
 
-from backend.app.demo_session import get_demo_status
+from backend.app.database import get_db
 
 
 class ApiError(Exception):
@@ -34,11 +28,14 @@ class ApiError(Exception):
 
 
 def require_demo_session(
+    db: Annotated[Session, Depends(get_db)],
     x_demo_session: Annotated[str | None, Header(alias="X-Demo-Session")] = None,
 ) -> str:
-    """Validate that an active demo session token (issued via /api/demo/activate) is present."""
-    token = x_demo_session.strip() if x_demo_session else ""
-    if not token or not get_demo_status(token).session_active:
+    """Validate that an active demo session token exists in PostgreSQL `demo_sessions`."""
+    from backend.app.demo_session import is_demo_session_active, normalize_session_token
+
+    token = normalize_session_token(x_demo_session)
+    if not token or not is_demo_session_active(db, token):
         raise ApiError(
             status_code=401,
             code="DEMO_SESSION_REQUIRED",

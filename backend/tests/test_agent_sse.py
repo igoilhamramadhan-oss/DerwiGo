@@ -212,7 +212,7 @@ def test_what_if_and_sse_stream_deterministic_fallback_and_replay_buffer(
 ) -> None:
     _override_db_dependencies(seeded_session_factory)
     monkeypatch.setattr(
-        "backend.app.main.get_settings",
+        "backend.app.demo_session.get_settings",
         lambda: Settings(gemini_api_key=""),
     )
     client = TestClient(app)
@@ -266,7 +266,7 @@ def test_sse_stream_returns_404_for_missing_or_non_uuid_and_409_when_running(
 ) -> None:
     _override_db_dependencies(seeded_session_factory)
     monkeypatch.setattr(
-        "backend.app.main.get_settings",
+        "backend.app.demo_session.get_settings",
         lambda: Settings(gemini_api_key=""),
     )
     client = TestClient(app)
@@ -302,7 +302,7 @@ def test_live_gemini_stub_runs_5_turns_and_blocks_numeric_hallucination(
     _override_db_dependencies(seeded_session_factory)
     fake_client = _FakeGeminiClient()
     monkeypatch.setattr(
-        "backend.app.main.get_settings",
+        "backend.app.demo_session.get_settings",
         lambda: Settings(gemini_api_key="fake-live-key", gemini_model="gemini-2.5-flash"),
     )
     monkeypatch.setattr(
@@ -348,7 +348,7 @@ def test_live_gemini_error_emits_failed_saves_checkpoint_and_sanitizes_secret(
     _override_db_dependencies(seeded_session_factory)
     fake_client = _FakeGeminiClient(fail_on_call=3, secret_key=secret_key)
     monkeypatch.setattr(
-        "backend.app.main.get_settings",
+        "backend.app.demo_session.get_settings",
         lambda: Settings(gemini_api_key=secret_key, gemini_model="gemini-2.5-flash"),
     )
     monkeypatch.setattr(
@@ -396,7 +396,7 @@ def test_new_endpoints_align_with_openapi_baseline_schemas(
 ) -> None:
     _override_db_dependencies(seeded_session_factory)
     monkeypatch.setattr(
-        "backend.app.main.get_settings",
+        "backend.app.demo_session.get_settings",
         lambda: Settings(gemini_api_key=""),
     )
     spec = json.loads(OPENAPI_PATH.read_text(encoding="utf-8"))
@@ -480,7 +480,7 @@ def test_live_gemini_off_order_reply_uses_user_text_turn_not_invalid_function_re
 
     _override_db_dependencies(seeded_session_factory)
     monkeypatch.setattr(
-        "backend.app.main.get_settings",
+        "backend.app.demo_session.get_settings",
         lambda: Settings(gemini_api_key="fake-live-key", gemini_model="gemini-2.5-flash"),
     )
     monkeypatch.setattr(
@@ -521,8 +521,8 @@ def test_sse_stream_disconnect_and_missing_master_data_do_not_stick_running(
 
     _override_db_dependencies(seeded_session_factory)
     monkeypatch.setattr(
-        "backend.app.main.get_settings",
-        lambda: Settings(gemini_api_key=""),
+        "backend.app.demo_session.get_settings",
+        lambda: Settings(gemini_api_key="", demo_cooldown_seconds=0),
     )
     client = TestClient(app)
     token = _activate_demo_token(client)

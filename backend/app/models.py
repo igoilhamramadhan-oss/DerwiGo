@@ -1,4 +1,4 @@
-"""SQLAlchemy 2.0 ORM models for DerwiGo's 10 PostgreSQL tables (9 core tables + agent_runs).
+"""SQLAlchemy 2.0 ORM models for DerwiGo's 12 PostgreSQL tables (9 core + agent_runs + Q1 quota).
 
 Primary key convention (locked in /design-review #1):
 - Readable String(64) slugs for master entities and FEFO batch_id
@@ -8,13 +8,14 @@ Primary key convention (locked in /design-review #1):
 from __future__ import annotations
 
 import uuid
-from datetime import datetime
+from datetime import date, datetime
 from decimal import Decimal
 from typing import Any
 
 from sqlalchemy import (
     Boolean,
     CheckConstraint,
+    Date,
     DateTime,
     ForeignKey,
     Index,
@@ -443,6 +444,45 @@ class AgentRun(Base):
     error_message: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+
+
+class DemoSession(Base):
+    __tablename__ = "demo_sessions"
+    __table_args__ = (
+        CheckConstraint(
+            "runs_used >= 0",
+            name="ck_demo_sessions_runs_used_non_negative",
+        ),
+    )
+
+    session_token: Mapped[str] = mapped_column(String(128), primary_key=True)
+    runs_used: Mapped[int] = mapped_column(
+        Integer, nullable=False, server_default=text("0")
+    )
+    last_triggered_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+
+
+class DailyQuotaUsage(Base):
+    __tablename__ = "daily_quota_usage"
+    __table_args__ = (
+        CheckConstraint(
+            "live_runs_used >= 0",
+            name="ck_daily_quota_usage_live_runs_non_negative",
+        ),
+    )
+
+    quota_date_wib: Mapped[date] = mapped_column(Date, primary_key=True)
+    live_runs_used: Mapped[int] = mapped_column(
+        Integer, nullable=False, server_default=text("0")
     )
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=func.now()

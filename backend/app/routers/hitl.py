@@ -99,9 +99,10 @@ def approve_hitl_draft_endpoint(
         404: {"model": ErrorResponse},
         409: {"model": ErrorResponse},
         422: {"model": ErrorResponse},
+        429: {"model": ErrorResponse},
         503: {"model": ErrorResponse},
     },
-    summary="Picu evaluasi ulang agen untuk draf berstatus STALE_REPLAN_REQUIRED (RULE-09)",
+    summary="Picu evaluasi ulang agen untuk draf berstatus STALE_REPLAN_REQUIRED (RULE-09, RULE-03)",
 )
 def replan_stale_hitl_draft_endpoint(
     draft_id: uuid.UUID,
@@ -155,9 +156,10 @@ def edit_and_approve_hitl_draft_endpoint(
         404: {"model": ErrorResponse},
         409: {"model": ErrorResponse},
         422: {"model": ErrorResponse},
+        429: {"model": ErrorResponse},
         503: {"model": ErrorResponse},
     },
-    summary="Tolak draf HITL dengan catatan koreksi & re-plan agen maks 2x sebelum mode manual (FR-08, RULE-08)",
+    summary="Tolak draf HITL dengan catatan koreksi & re-plan agen maks 2x sebelum mode manual (FR-08, RULE-08, RULE-03)",
 )
 def reject_hitl_draft_endpoint(
     draft_id: uuid.UUID,

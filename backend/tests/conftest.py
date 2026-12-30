@@ -63,6 +63,9 @@ class FailingSessionStub:
     def get(self, *args: Any, **kwargs: Any) -> None:
         self.execute("SELECT 1")
 
+    def rollback(self) -> None:
+        return None
+
     def close(self) -> None:
         return None
 
@@ -89,7 +92,7 @@ def _is_usable_test_db_url(raw_url: str) -> bool:
 
 
 def _create_sqlite_test_engine() -> Any:
-    """Create an isolated in-memory SQLite engine compatible with DerwiGo's 10 ORM tables.
+    """Create an isolated in-memory SQLite engine compatible with DerwiGo's 12 ORM tables.
 
     Dipakai otomatis sebagai fallback lokal/offline saat `TEST_DATABASE_URL` belum diisi
     (atau masih berisi placeholder `TEST_HOST` dari `.env.example`).
@@ -154,11 +157,11 @@ def db_session(test_database_url: str) -> Generator[Any, None, None]:
 
 
 @pytest.fixture()
-def demo_headers() -> dict[str, str]:
-    """Header sesi Demo 1-Klik aktif resmi dari store demo_session.py (E1-S2, RULE-02)."""
+def demo_headers(isolated_db_session: Any) -> dict[str, str]:
+    """Header sesi Demo 1-Klik aktif resmi tersimpan di DB uji (E1-S2, E3-S1a, RULE-02)."""
     from backend.app.demo_session import activate_demo_session
 
-    activated = activate_demo_session()
+    activated = activate_demo_session(isolated_db_session)
     return {"X-Demo-Session": activated.session_token}
 
 
@@ -184,6 +187,8 @@ def isolated_db_session() -> Generator[Any, None, None]:
         AuditLog,
         Batch,
         Branch,
+        DailyQuotaUsage,
+        DemoSession,
         HitlQueue,
         Ingredient,
         PurchaseOrder,
@@ -218,6 +223,8 @@ def isolated_db_session() -> Generator[Any, None, None]:
     try:
         # Bersihkan seluruh baris di dalam transaksi induk agar timestamp seeder selalu segar
         for model in (
+            DemoSession,
+            DailyQuotaUsage,
             AgentRun,
             AuditLog,
             PurchaseOrder,

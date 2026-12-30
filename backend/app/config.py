@@ -5,6 +5,7 @@ from __future__ import annotations
 from functools import lru_cache
 from pathlib import Path
 
+from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 BACKEND_DIR = Path(__file__).resolve().parent.parent
@@ -43,6 +44,9 @@ class Settings(BaseSettings):
     gemini_api_key: str = ""
     gemini_model: str = "gemini-2.5-flash"
     gemini_timeout_seconds: float = 20.0
+    demo_session_runs_limit: int = Field(default=5, ge=0)
+    demo_daily_runs_limit: int = Field(default=40, ge=0)
+    demo_cooldown_seconds: int = Field(default=10, ge=0)
 
     @property
     def normalized_database_url(self) -> str:

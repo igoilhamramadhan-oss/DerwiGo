@@ -2476,6 +2476,365 @@
           }
         }
       }
+    },
+    "/api/logistics/transfers": {
+      "get": {
+        "tags": [
+          "Logistics & Audit"
+        ],
+        "summary": "Daftar tiket transfer FEFO (IN_TRANSIT teratas, mode read-only preview)",
+        "operationId": "listLogisticsTransfers",
+        "parameters": [
+          {
+            "name": "target_branch_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Target Branch Id"
+            }
+          },
+          {
+            "name": "status",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "IN_TRANSIT",
+                    "RECEIVED"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Status"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/TransferTicketResponse"
+                  },
+                  "title": "Response Listlogisticstransfers"
+                }
+              }
+            }
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        }
+      }
+    },
+    "/api/logistics/purchase-orders": {
+      "get": {
+        "tags": [
+          "Logistics & Audit"
+        ],
+        "summary": "Daftar Purchase Order (PO) terurut terbaru (mode read-only preview)",
+        "operationId": "listLogisticsPurchaseOrders",
+        "parameters": [
+          {
+            "name": "target_branch_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Target Branch Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/PurchaseOrderListItem"
+                  },
+                  "title": "Response Listlogisticspurchaseorders"
+                }
+              }
+            }
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/logistics/transfers/{ticket_id}/confirm": {
+      "post": {
+        "tags": [
+          "Logistics & Audit"
+        ],
+        "summary": "Konfirmasi barang diterima Kepala Dapur (IN_TRANSIT -> RECEIVED + buat batch FEFO baru)",
+        "operationId": "confirmLogisticsTransfer",
+        "parameters": [
+          {
+            "name": "ticket_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Ticket Id"
+            }
+          },
+          {
+            "name": "X-Demo-Session",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Demo-Session"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/TransferConfirmRequest"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Payload"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TransferConfirmResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        }
+      }
+    },
+    "/api/audit-logs": {
+      "get": {
+        "tags": [
+          "Logistics & Audit"
+        ],
+        "summary": "Jejak audit kronologis permanen (mode read-only preview, filter peran & event)",
+        "operationId": "listAuditLogs",
+        "parameters": [
+          {
+            "name": "actor_role",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "MANAGER",
+                    "KITCHEN_HEAD",
+                    "AI_AGENT",
+                    "SYSTEM"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Actor Role"
+            }
+          },
+          {
+            "name": "event_type",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Event Type"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 500,
+              "minimum": 1,
+              "default": 100,
+              "title": "Limit"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/AuditLogResponse"
+                  },
+                  "title": "Response Listauditlogs"
+                }
+              }
+            }
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        }
+      }
     }
   },
   "components": {
@@ -2714,6 +3073,99 @@
           "timestamp"
         ],
         "title": "AgentTraceEvent"
+      },
+      "AuditLogResponse": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Id"
+          },
+          "event_type": {
+            "type": "string",
+            "title": "Event Type"
+          },
+          "actor_role": {
+            "type": "string",
+            "enum": [
+              "MANAGER",
+              "KITCHEN_HEAD",
+              "AI_AGENT",
+              "SYSTEM"
+            ],
+            "title": "Actor Role"
+          },
+          "summary": {
+            "type": "string",
+            "title": "Summary"
+          },
+          "snapshot_timestamp": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Snapshot Timestamp"
+          },
+          "idempotency_key": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Idempotency Key"
+          },
+          "manual_override": {
+            "type": "boolean",
+            "title": "Manual Override"
+          },
+          "reject_reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reject Reason"
+          },
+          "metadata_json": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Metadata Json"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Created At"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "event_type",
+          "actor_role",
+          "summary",
+          "manual_override",
+          "created_at"
+        ],
+        "title": "AuditLogResponse"
       },
       "BranchCreate": {
         "properties": {
@@ -3724,6 +4176,87 @@
         ],
         "title": "MockSupplierPoRequest"
       },
+      "PurchaseOrderListItem": {
+        "properties": {
+          "po_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Po Id"
+          },
+          "supplier_id": {
+            "type": "string",
+            "title": "Supplier Id"
+          },
+          "supplier_name": {
+            "type": "string",
+            "title": "Supplier Name"
+          },
+          "target_branch_id": {
+            "type": "string",
+            "title": "Target Branch Id"
+          },
+          "target_branch_name": {
+            "type": "string",
+            "title": "Target Branch Name"
+          },
+          "ingredient_id": {
+            "type": "string",
+            "title": "Ingredient Id"
+          },
+          "ingredient_name": {
+            "type": "string",
+            "title": "Ingredient Name"
+          },
+          "ingredient_unit": {
+            "type": "string",
+            "title": "Ingredient Unit"
+          },
+          "qty": {
+            "type": "number",
+            "title": "Qty"
+          },
+          "total_cost_idr": {
+            "type": "number",
+            "title": "Total Cost Idr"
+          },
+          "idempotency_key": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Idempotency Key"
+          },
+          "duplicate_prevented": {
+            "type": "boolean",
+            "title": "Duplicate Prevented"
+          },
+          "status": {
+            "type": "string",
+            "title": "Status"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Created At"
+          }
+        },
+        "type": "object",
+        "required": [
+          "po_id",
+          "supplier_id",
+          "supplier_name",
+          "target_branch_id",
+          "target_branch_name",
+          "ingredient_id",
+          "ingredient_name",
+          "ingredient_unit",
+          "qty",
+          "total_cost_idr",
+          "idempotency_key",
+          "duplicate_prevented",
+          "status",
+          "created_at"
+        ],
+        "title": "PurchaseOrderListItem"
+      },
       "PurchaseOrderResponse": {
         "properties": {
           "po_id": {
@@ -4226,6 +4759,176 @@
           "created_at"
         ],
         "title": "SupplierResponse"
+      },
+      "TransferConfirmRequest": {
+        "properties": {
+          "branch_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 64
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Branch Id"
+          }
+        },
+        "type": "object",
+        "title": "TransferConfirmRequest"
+      },
+      "TransferConfirmResponse": {
+        "properties": {
+          "ticket": {
+            "$ref": "#/components/schemas/TransferTicketResponse"
+          },
+          "created_batch": {
+            "$ref": "#/components/schemas/InventoryBatchResponse"
+          },
+          "audit_log_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Audit Log Id"
+          },
+          "message": {
+            "type": "string",
+            "title": "Message"
+          }
+        },
+        "type": "object",
+        "required": [
+          "ticket",
+          "created_batch",
+          "audit_log_id",
+          "message"
+        ],
+        "title": "TransferConfirmResponse"
+      },
+      "TransferTicketResponse": {
+        "properties": {
+          "ticket_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Ticket Id"
+          },
+          "source_branch_id": {
+            "type": "string",
+            "title": "Source Branch Id"
+          },
+          "source_branch_name": {
+            "type": "string",
+            "title": "Source Branch Name"
+          },
+          "target_branch_id": {
+            "type": "string",
+            "title": "Target Branch Id"
+          },
+          "target_branch_name": {
+            "type": "string",
+            "title": "Target Branch Name"
+          },
+          "locked_batch_id": {
+            "type": "string",
+            "title": "Locked Batch Id"
+          },
+          "ingredient_id": {
+            "type": "string",
+            "title": "Ingredient Id"
+          },
+          "ingredient_name": {
+            "type": "string",
+            "title": "Ingredient Name"
+          },
+          "ingredient_unit": {
+            "type": "string",
+            "title": "Ingredient Unit"
+          },
+          "qty": {
+            "type": "number",
+            "title": "Qty"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "IN_TRANSIT",
+              "RECEIVED"
+            ],
+            "title": "Status"
+          },
+          "expires_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Expires At"
+          },
+          "hours_to_expiry": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Hours To Expiry"
+          },
+          "expiry_badge": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "SAFE",
+                  "EXPIRING_SOON",
+                  "CRITICAL"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Expiry Badge"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Created At"
+          },
+          "received_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Received At"
+          }
+        },
+        "type": "object",
+        "required": [
+          "ticket_id",
+          "source_branch_id",
+          "source_branch_name",
+          "target_branch_id",
+          "target_branch_name",
+          "locked_batch_id",
+          "ingredient_id",
+          "ingredient_name",
+          "ingredient_unit",
+          "qty",
+          "status",
+          "created_at"
+        ],
+        "title": "TransferTicketResponse"
       },
       "ValidationError": {
         "properties": {

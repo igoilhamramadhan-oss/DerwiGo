@@ -13,7 +13,13 @@ from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.orm import Session, sessionmaker
 
-from backend.app.agent import create_agent_run, get_agent_run, stream_agent_run
+from backend.app.agent import (
+    create_agent_run,
+    get_agent_run,
+    get_agent_run_status,
+    retry_agent_run,
+    stream_agent_run,
+)
 from backend.app.config import get_settings
 from backend.app.database import get_db, get_session_factory
 from backend.app.demo_session import activate_demo_session, get_demo_status
@@ -23,6 +29,7 @@ from backend.app.routers import hitl, inventory, master_data, mock_suppliers
 from backend.app.schemas import (
     AgentRunMode,
     AgentRunStartResponse,
+    AgentRunStatusResponse,
     DemoActivateResponse,
     DemoResetResponse,
     DemoStatusResponse,
@@ -150,7 +157,7 @@ def get_demo_session_status(
         409: {"model": ErrorResponse},
         503: {"model": ErrorResponse},
     },
-    summary="Reset seluruh 9 tabel simulasi ke kondisi awal bersih + bersihkan agent runs (FR-03, RULE-12)",
+    summary="Reset seluruh 10 tabel simulasi ke kondisi awal bersih + bersihkan agent runs (FR-03, RULE-12)",
 )
 def post_demo_reset(
     db: Annotated[Session, Depends(get_db)],
@@ -224,11 +231,23 @@ def post_agent_what_if(
     mode: AgentRunMode = (
         "LIVE_GEMINI" if active_settings.gemini_api_key.strip() else "REPLAY_MODE"
     )
-    run = create_agent_run(
-        session_token=x_demo_session,
-        request=payload,
-        mode=mode,
-    )
+    try:
+        run = create_agent_run(
+            session_token=x_demo_session,
+            request=payload,
+            mode=mode,
+            db=db,
+            commit=True,
+        )
+    except SQLAlchemyError:
+        db.rollback()
+        return JSONResponse(
+            status_code=503,
+            content=ErrorResponse(
+                code="DATABASE_UNAVAILABLE",
+                message="Gagal menyimpan sesi eksekusi agen baru di database.",
+            ).model_dump(),
+        )
     return AgentRunStartResponse(
         run_id=run.run_id,
         stream_url=f"/api/agent/runs/{run.run_id}/stream",
@@ -238,19 +257,73 @@ def post_agent_what_if(
 
 
 @app.get(
+    "/api/agent/runs/{run_id}",
+    tags=["AI Agent & SSE"],
+    operation_id="getAgentRunStatus",
+    response_model=AgentRunStatusResponse,
+    responses={
+        404: {"model": ErrorResponse},
+        503: {"model": ErrorResponse},
+    },
+    summary="Status & checkpoint DB satu sesi eksekusi agen (mode read-only preview)",
+)
+def get_agent_run_status_endpoint(
+    run_id: str,
+    db: Annotated[Session, Depends(get_db)],
+) -> AgentRunStatusResponse:
+    return get_agent_run_status(run_id=run_id, db=db)
+
+
+@app.post(
+    "/api/agent/runs/{run_id}/retry",
+    tags=["AI Agent & SSE"],
+    operation_id="retryAgentRun",
+    status_code=202,
+    response_model=AgentRunStartResponse,
+    dependencies=[Depends(require_demo_session)],
+    responses={
+        401: {"model": ErrorResponse},
+        404: {"model": ErrorResponse},
+        409: {"model": ErrorResponse},
+        503: {"model": ErrorResponse},
+    },
+    summary="Siapkan pemulihan Retry dari checkpoint DB terakhir untuk eksekusi agen FAILED (FR-10, RULE-10)",
+)
+def post_agent_run_retry(
+    run_id: str,
+    db: Annotated[Session, Depends(get_db)],
+) -> AgentRunStartResponse:
+    return retry_agent_run(run_id=run_id, db=db)
+
+
+@app.get(
     "/api/agent/runs/{run_id}/stream",
     tags=["AI Agent & SSE"],
     operation_id="streamAgentThoughtTrace",
     response_model=None,
-    responses={404: {"model": ErrorResponse}, 409: {"model": ErrorResponse}},
+    responses={
+        404: {"model": ErrorResponse},
+        409: {"model": ErrorResponse},
+        503: {"model": ErrorResponse},
+    },
     summary="Aliran real-time Server-Sent Events (SSE) untuk Agent Thought Trace (5 Tool Calling)",
 )
 def get_agent_run_stream(
     run_id: str,
     session_factory: Annotated[sessionmaker[Session], Depends(get_session_factory)],
 ) -> StreamingResponse | JSONResponse:
-    """Stream deterministic 5-tool AgentTraceEvents (or replay buffered events safely)."""
-    run = get_agent_run(run_id)
+    """Stream deterministic 5-tool AgentTraceEvents (or resume/replay from DB checkpoint)."""
+    try:
+        with session_factory() as db:
+            run = get_agent_run(run_id, db=db)
+    except SQLAlchemyError:
+        return JSONResponse(
+            status_code=503,
+            content=ErrorResponse(
+                code="DATABASE_UNAVAILABLE",
+                message="Gagal memuat sesi eksekusi agen dari database.",
+            ).model_dump(),
+        )
     if run is None:
         return JSONResponse(
             status_code=404,

@@ -19,6 +19,7 @@ from sqlalchemy.orm import Session
 
 from backend.app.database import get_session_factory
 from backend.app.models import (
+    AgentRun,
     AuditLog,
     Batch,
     Branch,
@@ -34,6 +35,7 @@ SEED_NAMESPACE = uuid.UUID("a3f0c8d2-5a7b-4f10-8f2a-9a1b2c3d4e5f")
 
 # Urutan hapus anak -> induk agar 100% aman terhadap seluruh Foreign Key ON DELETE RESTRICT
 RESET_DELETE_ORDER = (
+    AgentRun,
     AuditLog,
     PurchaseOrder,
     TransferTicket,
@@ -353,7 +355,7 @@ def seed_baseline(session: Session, *, commit: bool = True) -> dict[str, int]:
 
 
 def reset_simulation_data(session: Session) -> dict[str, int]:
-    """Wipe all 9 tables in FK-safe order and restore synthetic baseline atomically."""
+    """Wipe all 10 tables in FK-safe order and restore synthetic baseline atomically."""
     try:
         for model in RESET_DELETE_ORDER:
             session.execute(delete(model))

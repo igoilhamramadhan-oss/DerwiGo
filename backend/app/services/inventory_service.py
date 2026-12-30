@@ -198,6 +198,7 @@ def record_manual_sale(db: Session, payload: SalesLogCreate) -> SalesLogResponse
         ingredient_id=payload.ingredient_id,
         qty_used=requested_qty,
         note=payload.note,
+        recorded_at=datetime.now(timezone.utc),  # noqa: UP017
     )
     db.add(sale)
 

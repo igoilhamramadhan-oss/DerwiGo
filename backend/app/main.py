@@ -25,7 +25,14 @@ from backend.app.database import get_db, get_session_factory
 from backend.app.demo_session import activate_demo_session, get_demo_status
 from backend.app.dependencies import ApiError, require_demo_session
 from backend.app.models import Branch, Ingredient
-from backend.app.routers import hitl, inventory, master_data, mock_suppliers
+from backend.app.routers import (
+    audit_logs,
+    hitl,
+    inventory,
+    logistics,
+    master_data,
+    mock_suppliers,
+)
 from backend.app.schemas import (
     AgentRunMode,
     AgentRunStartResponse,
@@ -355,3 +362,5 @@ app.include_router(master_data.router)
 app.include_router(inventory.router)
 app.include_router(mock_suppliers.router)
 app.include_router(hitl.router)
+app.include_router(logistics.router)
+app.include_router(audit_logs.router)

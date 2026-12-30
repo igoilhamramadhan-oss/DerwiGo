@@ -1,166 +1,189 @@
-# [TECH SPEC] [FEAT] Issue #13: Eksekusi Hilir PO Idempoten (Mock Webhook UUID) & Tiket Transfer FEFO IN_TRANSIT (E2-S2)
-- **Target GitHub Issue:** #13
-- **Branch Terkait:** `feature/issue-13-e2-s2-downstream-po-transfer`
-- **Traceability (`PRD.md`):** `[Covers: FR-09, RULE-10]` *(berelasi dengan `UJ-2`, `RULE-02`, `RULE-06`, `RULE-12`)*
-- **Arsip Permanen:** `docs/specs/issue-13-feat-downstream-po-transfer.md`
-- **Status Pedagogy Review (CS50 3-Sumbu):** 🟢 SIAP LANJUT *(seluruh 4 temuan CS50 Pedagogy Review telah dirapikan)*
+# [TECH SPEC] [FEAT] Issue #15: Frontend Layar Komando Terpadu (/), SSE Thought Trace, Kartu HITL Dasar, & Dialog Reset (E1-S4b)
+- **Target GitHub Issue:** #15
+- **Branch Terkait:** `feature/issue-15-frontend-command-center`
+- **Traceability (`PRD.md`):** `[Covers: FR-03, FR-04, FR-05, FR-07, RULE-02, RULE-06, RULE-12]`
+- **Arsip Permanen:** `docs/specs/issue-15-feat-frontend-command-center.md`
+- **Status Pedagogy Review (CS50 3-Sumbu):** 🟢 SIAP LANJUT *(seluruh 5 temuan CS50 Pedagogy Review telah dirapikan)*
 
 ---
 
 ## 1. Tujuan & Pijakan Fakta Repositori
-Menghubungkan gerbang pengesahan **Human-in-the-Loop (HITL)** dasar (`E1-S4a`) dengan **eksekusi hilir atomik** untuk pengiriman Purchase Order (PO) idempoten ke *Mock Webhook* pemasok dan penerbitan tiket transfer internal FEFO berstatus `IN_TRANSIT` (`E2-S2`):
-1. **`POST /api/hitl/{draft_id}/approve`** *(diperluas secara backward-compatible)* — mengeksekusi transisi `PENDING_APPROVAL → APPROVED`, pemotongan stok donor `Batch.remaining_qty` secara atomik (`1A`), penerbitan `TransferTicket` (`IN_TRANSIT`, terkunci `locked_batch_id`), pengiriman `PurchaseOrder` (`SENT_TO_MOCK_WEBHOOK`) memakai `Idempotency Key` UUID (`Opsi 1`), serta pencatatan `AuditLog` dalam **1 transaksi DB atomik**.
-2. **`POST /api/mock-suppliers/webhook/po`** *(endpoint REST baru)* — loket penerima PO simulasi pemasok yang berbagi fungsi *service* inti dengan `/approve`, menerapkan *Idempotent Replay* (`201 Created` perdana / `200 OK` replay dengan `duplicate_prevented=true` + `AuditLog` `PO_DUPLICATE_PREVENTED`, `2A`) dan *Strict Fingerprint Check* (`409 IDEMPOTENCY_KEY_PAYLOAD_MISMATCH`, `3A`).
+Membangun antarmuka **Layar Komando Terpadu (`/`)** bertema *Warm Culinary Ledger* untuk menuntaskan **Fase 2 Epik `E1-S4`** ([`docs/epics/e1-s4-command-center.md`](../epics/e1-s4-command-center.md)) dan menutup **Checkpoint Demo Epik 1**: pengunjung/juri mendarat dalam mode *read-only preview*, mengaktifkan Demo 1-Klik, memicu 1 dari 3 preset **What-If Simulator**, menyaksikan 5 langkah penalaran agen mengalir *real-time* via SSE `EventSource`, mengesahkan keputusan pada **Kartu Keputusan HITL**, serta memulihkan panggung demo melalui dialog konfirmasi **Reset Data Simulasi**.
 
 - **Fakta Audit Fisik (🟢 Verified):**
-  - **Live PostgreSQL Neon (via MCP `postgres`) & ORM ([`backend/app/models.py`](../../backend/app/models.py)):** Seluruh 5 tabel yang disentuh (`batches`, `hitl_queue`, `transfer_tickets`, `purchase_orders`, `audit_logs`) 100% sinkron dengan ORM, termasuk constraint live `purchase_orders_idempotency_key_key (UNIQUE)` pada `purchase_orders.idempotency_key`, `ck_batches_qty_non_negative (remaining_qty >= 0)`, `ck_transfer_tickets_valid_status ('IN_TRANSIT', 'RECEIVED')`, dan `ck_audit_logs_valid_actor_role ('MANAGER', 'KITCHEN_HEAD', 'AI_AGENT', 'SYSTEM')`. **0 migrasi Alembic baru diperlukan.**
-  - **Titik Sambung Kode Eksisting:**
-    - [`backend/app/services/hitl_service.py`](../../backend/app/services/hitl_service.py) (L217–L307): `approve_hitl_draft()` memakai Conditional Atomic `UPDATE` (`WHERE draft_id = :id AND status = 'PENDING_APPROVAL'`), menulis 1 `AuditLog` (`metadata_json` 13 kunci), dan mengembalikan `transfer_ticket_id=None`, `purchase_order_id=None`.
-    - [`backend/app/routers/hitl.py`](../../backend/app/routers/hitl.py) (L53–L77): `POST /api/hitl/{draft_id}/approve` sudah dilindungi `Depends(require_demo_session)` (`401 DEMO_SESSION_REQUIRED`).
-    - [`backend/app/routers/mock_suppliers.py`](../../backend/app/routers/mock_suppliers.py) (L1–L28): saat ini baru mengekspos `GET /api/mock-suppliers/catalog`.
-    - [`backend/app/services/inventory_service.py`](../../backend/app/services/inventory_service.py) (L268–L277): memuat rumus harga efektif pemasok (`unit_price_idr > 0` atau `ingredient.unit_cost_idr * supplier.price_multiplier`, dibulatkan `TWO_DECIMAL_PLACES`, `ROUND_HALF_UP`).
-    - [`backend/app/main.py`](../../backend/app/main.py) (L50–L81): merender `ApiError`, `RequestValidationError` (`422`), dan fallback `IntegrityError` (`409`) secara seragam ke `ErrorResponse`.
-    - [`backend/tests/conftest.py`](../../backend/tests/conftest.py) (L194–L200): `isolated_db_session` memakai `join_transaction_mode="create_savepoint"`, sehingga `with db.begin_nested():` bekerja mulus di SQLite in-memory maupun Neon PostgreSQL.
-    - [`backend/tests/test_hitl_and_reset_api.py`](../../backend/tests/test_hitl_and_reset_api.py) (L313–L373): `test_approve_hitl_draft_atomic_updates_status_and_creates_forensic_audit_log` saat ini masih mengunci `transfer_ticket_id is None`, `purchase_order_id is None`, `audit.idempotency_key is None`, dan tepat 13 kunci `metadata_json` era `E1-S4a` (wajib diselaraskan secara sadar).
-  - **Lingkungan Runtime:** `backend/.venv/bin/python` adalah **Python 3.12.3** (tetap memakai `datetime.now(timezone.utc)` + `# noqa: UP017` agar kompatibel dengan rekan tim di Python 3.10).
+  - **Backend & OpenAPI Siap di `main` (`47b0e83`):** [`docs/api/openapi.json`](../api/openapi.json) dan [`backend/app/schemas.py`](../../backend/app/schemas.py) telah memuat 6 endpoint aktif (`POST /api/agent/what-if`, SSE `GET /api/agent/runs/{run_id}/stream`, `GET /api/hitl/queue`, `GET /api/hitl/{draft_id}`, `POST /api/hitl/{draft_id}/approve`, `POST /api/demo/reset`), termasuk bidang hilir dari PR #14 (`E2-S2`) pada `HitlApproveResponse` (`transfer_ticket_id`, `purchase_order_id`, `idempotency_key`, `duplicate_prevented`).
+  - **Kondisi `CommandPage.tsx` Eksisting:** [`frontend/src/pages/CommandPage.tsx`](../../frontend/src/pages/CommandPage.tsx) (`286` baris) masih menampilkan kartu `/api/health` berukuran 5 kolom, tombol simulasi dummy (`handleSimulationPreviewClick`), serta bug `badge-safe` statis di baris `266` untuk seluruh `branch.health_status`.
+  - **Celah CSS Badge:** [`frontend/src/styles/design-tokens.css`](../../frontend/src/styles/design-tokens.css) sudah memiliki 8 set variabel `--badge-*` (termasuk `--badge-waste-*`), tetapi [`frontend/src/index.css`](../../frontend/src/index.css) baru mendaftarkan 7 class dan belum memiliki `.badge-waste`.
+  - **Context & Tes Eksisting:** [`frontend/src/context/DemoSessionContext.tsx`](../../frontend/src/context/DemoSessionContext.tsx) sudah menyediakan `sessionToken`, `demoStatus`, `role`, `branchesState`, dan `retryBranches()`. [`frontend/src/__tests__/App.test.tsx`](../../frontend/src/__tests__/App.test.tsx) (tes 1–4, baris 40–137) dan [`frontend/src/__tests__/NavigationAndDemo.test.tsx`](../../frontend/src/__tests__/NavigationAndDemo.test.tsx) (baris 110, 140–166, 225–229) perlu cabang mock `/api/hitl/queue` dengan `Response` baru tiap panggilan (`mockImplementation`) agar tetap 100% hijau saat `CommandPage` memuat antrean HITL paralel saat *mount*.
+  - **Stack Frontend (`frontend/package.json`):** React `19.1.0`, React Router `7.18.8`, Tailwind CSS v4 (`@tailwindcss/vite`), TypeScript `5.8.3`, Vitest `3.1.2` + Testing Library — **0 paket npm baru dibutuhkan**.
 
 ---
 
-## 2. Konsensus Arsitektur Terkunci (Dari `/design-review #13`)
-1. **Isu 1 — Pemotongan Stok Donor via *Conditional Atomic UPDATE* (`Opsi 1`):**
-   - Kuantisasi `transfer_qty = draft.proposed_transfer_qty.quantize(TWO_DECIMAL_PLACES, rounding=ROUND_HALF_UP)`.
-   - Jalankan 1 kueri SQLAlchemy Core: `update(Batch).where(Batch.batch_id == draft.locked_batch_id, Batch.branch_id == draft.source_branch_id, Batch.ingredient_id == draft.ingredient_id, Batch.remaining_qty >= transfer_qty).values(remaining_qty=Batch.remaining_qty - transfer_qty)`.
-   - Jika `(result.rowcount or 0) != 1`: baca `db.get(Batch, draft.locked_batch_id)` untuk menyusun pesan error informatif (`available_qty` / mismatch cabang atau bahan), lalu lempar `ApiError(409, "INSUFFICIENT_DONOR_BATCH_STOCK", ...)` yang memicu `db.rollback()` penuh di `approve_hitl_draft()`.
-   - Jika `1`: buat `TransferTicket(source_branch_id=..., target_branch_id=..., locked_batch_id=..., ingredient_id=..., qty=transfer_qty, status="IN_TRANSIT")` dan `db.flush()` untuk mendapatkan `ticket_id` dalam transaksi yang sama.
-2. **Isu 2 — *Pre-Lookup* + Savepoint `begin_nested()` Recovery pada `UNIQUE(idempotency_key)` (`Opsi 1`):**
-   - `dispatch_mock_supplier_po(db, payload, *, commit=True)` terlebih dahulu melakukan `SELECT PurchaseOrder WHERE idempotency_key = :key`.
-   - Jika sudah ada → jalankan *Strict Fingerprint Check* (`3A`): cocok → set `duplicate_prevented = True`, sisipkan 1 `AuditLog(event_type="PO_DUPLICATE_PREVENTED", actor_role="SYSTEM", idempotency_key=...)`, kembalikan `(existing_po, True)`; beda → lempar `409 IDEMPOTENCY_KEY_PAYLOAD_MISMATCH`.
-   - Jika belum ada → validasi eksistensi `Supplier`, `Branch`, `Ingredient` (`404` bila hilang), hitung/normalisasi `total_cost_idr`, lalu bungkus `db.add(po)` + `db.flush()` di dalam `with db.begin_nested():`. Bila terjadi `IntegrityError` paralel, savepoint otomatis *rollback* tanpa merusak transaksi induk; baca ulang `PurchaseOrder` berdasarkan `idempotency_key` (jika ditemukan, terapkan *Strict Fingerprint Check* `3A` yang sama; jika `None` berarti constraint lain, *re-raise*).
-3. **Isu 3 — Guard Defensif Kolom `nullable` & *Quoted-Price Pass-Through + Server Fallback* (`Opsi 1`):**
-   - Guard defensif sebelum eksekusi draf: jika `proposed_transfer_qty > 0` namun `source_branch_id is None` atau `locked_batch_id is None`, atau `proposed_po_qty > 0` namun `proposed_supplier_id is None` → lempar `409 INVALID_HITL_DRAFT_STATE` (memicu *full rollback*).
-   - Ekstrak fungsi murni `compute_effective_unit_price(supplier: Supplier, ingredient: Ingredient | None) -> Decimal | None` di `backend/app/services/inventory_service.py` agar dipakai bersama oleh `get_mock_supplier_catalog()` dan `execution_service.py` (0 duplikasi rumus harga).
-   - Pada `MockSupplierPoRequest`, `total_cost_idr: Decimal | None = None` bersifat opsional (`ge=0` bila dikirim): jalur `/approve` meneruskan `draft.estimated_po_cost_idr` (100% dari DB server), sedangkan jalur langsung `/webhook/po` menghitung otomatis `(effective_unit_price * qty).quantize(TWO_DECIMAL_PLACES)` jika `total_cost_idr is None`. *Fingerprint* `3A` membandingkan tepat **4 field inti**: `supplier_id`, `target_branch_id`, `ingredient_id`, dan `qty` (terkuantisasi 2 desimal).
-4. **Isu 4 — Perilaku Idempoten Seragam, `HitlApproveResponse` Ekstensibel, & 17 Kunci `AuditLog` (`Opsi 1`):**
-   - `approve_hitl_draft(db, draft_id, idempotency_key=None)` memanggil `dispatch_mock_supplier_po(..., commit=False)` tanpa percabangan mode: alur normal (UUID baru / deterministik `uuid5(NAMESPACE_URL, f"derwigo:po:{draft_id}")`) menghasilkan tepat **1 `AuditLog`** (`HITL_APPROVED`, `actor_role="MANAGER"`, `idempotency_key` terisi bila ada PO); kasus langka header `Idempotency-Key` lama dengan payload identik memakai ulang PO lama (`duplicate_prevented=True`) + mencatat `PO_DUPLICATE_PREVENTED` & `HITL_APPROVED`; payload beda → rollback penuh `409 IDEMPOTENCY_KEY_PAYLOAD_MISMATCH`.
-   - `HitlApproveResponse` mempertahankan seluruh field `E1-S4a` + menambah field opsional ber-default aman: `idempotency_key: uuid.UUID | None = None` dan `duplicate_prevented: bool = False`, serta `message` dinamis sesuai dokumen yang diterbitkan.
-   - `AuditLog.metadata_json` mempertahankan seluruh 13 kunci forensik `E1-S4a` + menambah 4 kunci hilir: `transfer_ticket_id`, `purchase_order_id`, `idempotency_key`, `duplicate_prevented` (total 17 kunci JSON-safe).
+## 2. Konsensus Arsitektur Terkunci (Dari `/feature-spec` & `/design-review #15`)
+1. **Desain UX (`1A`, `2A`, `3A`):**
+   - **`1A`:** 3 tombol preset *What-If* 1-klik murni (`DEMAND_SPIKE_DELAY` berlabel *"Jalankan Simulasi Lonjakan"*, `EXPIRY_SURPLUS_RESCUE`, `MOQ_WASTE_TRAP`) + tombol **Reset Data Simulasi** dengan dialog konfirmasi aksesibel (`role="dialog"`, `aria-modal="true"`, tutup `Escape`).
+   - **`2A`:** Status `/api/health` diringkas menjadi **pita status kompak** (tetap memuat badge `CONNECTED`/`DEGRADED`/`OFFLINE`, pesan status, & tombol *"Coba Hubungkan Ulang"*); panggung utama mengikuti *One-Take Demo Split View* ([`DESIGN.md`](../../.agents/rules/DESIGN.md) §4): 3 Kartu Kesehatan Cabang sejajar di atas (`grid-cols-3`) ➔ Split-View `5/7` kolom (Kiri: Simulator + 5 Langkah *SSE Thought Trace* | Kanan: 1 Kartu Sorotan HITL aktif + tab filter `Semua`/`Menunggu`/`Disetujui` + daftar ringkas).
+   - **`3A`:** *Zero Dead Buttons* — Kartu Keputusan HITL hanya merender tombol aksi aktif **Approve** (emerald), menampilkan `response.message` + ID tiket transfer/PO/idempotency bila terisi dari PR #14 (plus catatan jujur bahwa *Edit & Approve* / *Reject* dibuka di `E2-S1`).
+2. **Isu 1 — Lengkapi `.badge-waste` di `index.css` (`Opsi 1`):** Tambahkan 5 baris `.badge-waste` di `frontend/src/index.css` (ekspansi resmi Blast Radius +1 berkas CSS) memakai `--badge-waste-*`, dan petakan status cabang dinamis (`SAFE` ➔ `badge-safe`, `EXPIRING_SOON` ➔ `badge-expiring`, `CRITICAL` ➔ `badge-override`).
+3. **Isu 2 — Wrapper SSE Lintas-Origin & *Fixed 5-Step Progress Ledger* (`Opsi 1`):** `openAgentRunStream()` di `frontend/src/lib/api.ts` menggabungkan `getApiBaseUrl()` + `stream_url` relatif backend, memakai `settled` guard + `eventSource.close()` pada `INTERRUPTED_HITL`/`FAILED`/error/unmount; `AgentThoughtTracePanel.tsx` selalu merender 5 slot langkah tetap (`1..5`) yang diperbarui *in-place* (*zero CLS*).
+4. **Isu 3 — 1× Fetch Penuh + Filter *Client-Side* & Sinkronisasi Pasca-PR #14 (`Opsi 1`):** `CommandPage.tsx` memanggil `fetchHitlQueue()` sekali saat *mount* & tiap selesai SSE / *Approve* / *Reset*, menyaring 3 tab di client lengkap dengan counter jumlah tiap tab (fungsi `fetchHitlQueue(status?)` tetap menerima parameter opsional `status`). Pasca-*Approve*, selain memperbarui draf & menampilkan ID tiket/PO, panggil `retryBranches()` agar 3 kartu cabang langsung mutakhir.
+5. **Isu 4 — Penyelarasan Mock Minimal pada Tes Eksisting (`Opsi 1`):** Tambahkan cabang rute `/api/hitl/queue` (~4 baris) pada `App.test.tsx` & `NavigationAndDemo.test.tsx` tanpa melemahkan satu pun *assertion* lama.
+
+---
+
+## 🎨 Kontrak Antarmuka (Input Wajib untuk `/prototype` & *Visual Contract Gate*)
+
+### 1. Daftar Field Data yang Sah Tampil
+- **Pita Status Koneksi (`/api/health`):** `status` (`CONNECTED`/`DEGRADED`/`TIMEOUT`/`OFFLINE`), `message`, `checkedAt` (`tabular-nums`), `data.database` (`connected`/`unavailable`).
+- **Kartu Kesehatan Cabang (`BranchHealthGrid` — dari `BranchSummary[]`):** `code` (monospace), `name`, `location`, `health_status` (`SAFE` | `EXPIRING_SOON` | `CRITICAL`), `expiring_batch_count`, `critical_ingredient_count`, `transfer_cost_base_idr` (`Rp` + `.ledger-tabular`), tautan ke `/inventory?branch_id={id}`.
+- **Panel *What-If Simulator* (`WhatIfSimulatorPanel`):** 3 preset skenario (`DEMAND_SPIKE_DELAY`, `EXPIRY_SURPLUS_RESCUE`, `MOQ_WASTE_TRAP` dengan judul & deskripsi ringkas 1 baris), status sesi aktif / peran, serta ringkasan dampak di modal konfirmasi Reset (`3 cabang, 6 bahan, 3 pemasok` dipulihkan; antrean HITL & Audit Log dibersihkan).
+- **Panel *SSE Agent Thought Trace* (`AgentThoughtTracePanel` — dari `AgentTraceEvent`):** Mode aktif (`LIVE_GEMINI` / `REPLAY_MODE`), 5 slot tetap (`step_index 1..5`, label bahasa Indonesia + `tool_name` monospace, `status` pill, `summary`, `timestamp` lokal).
+- **Kartu Keputusan HITL (`HitlDecisionCard` — dari `HitlDraftResponse` & `HitlApproveResponse`):** Tab filter (`Semua (N)`, `Menunggu (N)`, `Disetujui (N)`), daftar ringkas draf (cabang + bahan + status), dan pada kartu sorotan utama: `status`, `badges` (`PENDING_APPROVAL`, `EXPIRING_SOON`, `WASTE_RISK_WARNING`, `REPLAY_MODE`), `target_branch_name`, `ingredient_name`, `ingredient_unit`, `net_deficit_qty`, rencana **Transfer FEFO** (`source_branch_name`, `locked_batch_id`, `proposed_transfer_qty`, `estimated_transfer_cost_idr`, `saved_waste_value_idr`), rencana **PO Pemasok** (`proposed_supplier_name`, `proposed_po_qty`, `estimated_po_cost_idr`), `snapshot_timestamp` (monospace), `reasoning_summary`, serta hasil sukses pasca-*Approve* (`message`, `audit_log_id`, dan opsional `transfer_ticket_id`, `purchase_order_id`, `idempotency_key`).
+
+### 2. Daftar Tombol Aksi & Handler / Endpoint Tujuan
+| Tombol Aksi | Komponen | Handler / Endpoint Tujuan | Kondisi `disabled` |
+| :--- | :--- | :--- | :--- |
+| **Coba Hubungkan Ulang** | `CommandPage` (pita koneksi) | `GET /api/health` (`fetchHealth`) | `isLoadingHealth` |
+| **Coba Lagi** *(cabang)* | `BranchHealthGrid` | `retryBranches()` ➔ `GET /api/branches` | Tidak ada (tampil saat error) |
+| **Lihat stok** *(link)* | `BranchHealthGrid` | React Router `<Link to="/inventory?branch_id=...">` | Tidak pernah |
+| **Jalankan Simulasi Lonjakan** *(preset 1)* | `WhatIfSimulatorPanel` | `POST /api/agent/what-if` (`DEMAND_SPIKE_DELAY`) ➔ `EventSource` | `!canMutate \|\| isStreaming \|\| isResetting` |
+| **Simulasi Penyelamatan FEFO** *(preset 2)* | `WhatIfSimulatorPanel` | `POST /api/agent/what-if` (`EXPIRY_SURPLUS_RESCUE`) ➔ `EventSource` | `!canMutate \|\| isStreaming \|\| isResetting` |
+| **Simulasi Jebakan MOQ** *(preset 3)* | `WhatIfSimulatorPanel` | `POST /api/agent/what-if` (`MOQ_WASTE_TRAP`) ➔ `EventSource` | `!canMutate \|\| isStreaming \|\| isResetting` |
+| **Reset Data Simulasi** | `WhatIfSimulatorPanel` | Buka modal konfirmasi lokal (`role="dialog"`) | `!canMutate \|\| isStreaming \|\| isResetting` |
+| **Ya, Reset Semua Data** *(di modal)* | `WhatIfSimulatorPanel` | `POST /api/demo/reset` ➔ refresh `hitlQueue` + `retryBranches()` | `isResetting` |
+| **Batal** *(di modal)* | `WhatIfSimulatorPanel` | Tutup modal konfirmasi (juga via `Escape`) | `isResetting` |
+| **Tab Filter (`Semua`/`Menunggu`/`Disetujui`)** | `HitlDecisionCard` | Callback `onFilterChange` ➔ state `statusFilter` di `CommandPage` | Tidak pernah |
+| **Muat Ulang Antrean** *(saat error HITL)* | `HitlDecisionCard` | `GET /api/hitl/queue` (`fetchHitlQueue`) | `hitlState.status === 'loading'` |
+| **Approve (Sahkan Keputusan)** | `HitlDecisionCard` | `POST /api/hitl/{draft_id}/approve` ➔ update draf + `retryBranches()` | `!canMutate \|\| isApproving \|\| draft.status !== 'PENDING_APPROVAL'` |
+
+*(Keterangan: `canMutate = demoStatus.session_active && role === 'MANAGER'`.)*
+
+### 3. Spesifikasi 5 State Wajib (`DESIGN.md` §7)
+1. **Default:** Pita status hijau/kompak, 3 Kartu Cabang dengan badge semantik dinamis & angka `.ledger-tabular`, panel Simulator + 5 slot *Thought Trace*, dan Kartu Sorotan HITL aktif di kolom kanan.
+2. **Loading:** Skeleton krem (`bg-bg-inset`) pada 3 Kartu Cabang dan area Kartu HITL tanpa lonjakan tinggi (*zero CLS*), badge `MEMERIKSA` pada pita koneksi, serta indikator berjalan per langkah SSE (`RUNNING`) dan label `"Mengesahkan…"` / `"Mereset…"` saat mutasi.
+3. **Empty:** Pesan informatif ramah bahasa Indonesia pada cabang kosong, trace kosong (*"Pilih salah satu skenario What-If di atas untuk menyaksikan 5 langkah penalaran agen AI secara langsung"*), dan antrean HITL kosong (*"Belum ada draf keputusan HITL. Jalankan skenario What-If untuk menghasilkan rekomendasi pengadaan"*).
+4. **Error / Timeout:** Kotak crimson lembut (`bg-danger-50 border-danger-200 text-danger-700`, `role="alert"`) yang menampung error `/api/health`, `/api/branches`, `/api/hitl/queue`, error `401`/`409`/`503` pada What-If/Approve/Reset, serta kegagalan/putus SSE — selalu disertai tombol pemulihan tanpa membekukan UI.
+5. **Focus / Disabled:** Seluruh kontrol interaktif memakai `.ledger-focus-ring`; tombol mutasi saat *read-only preview* atau *Kepala Dapur* tampil jelas `disabled` dengan banner pengingat ramah.
+
+### 4. *Visual Scope Lock* (Larangan Penambahan Sepihak di `/prototype` maupun `/execute`)
+- **DILARANG** menambahkan form *Skenario Kustom* What-If (dropdown pilih cabang/bahan) pada layar `/` di tiket ini (terkunci `1A`).
+- **DILARANG** menambahkan tombol **Edit & Approve** atau **Reject** (baik aktif maupun *disabled* palsu) di `HitlDecisionCard` pada tiket ini (terkunci `3A`; masuk `E2-S1`).
+- **DILARANG** menambahkan *Dark Mode toggle*, grafik chart berat (Recharts/Chart.js), ikon library baru, atau hex warna di luar `design-tokens.css`.
+- **DILARANG** memodifikasi bilah navigasi `AppShell.tsx` atau `ReadOnlyBanner.tsx`.
+
+### 5. Prototype Manifest (*Anti-Orphaned Prototype* — Fase 4 `/prototype`)
+- **Status Visual Contract Gate:** `✅ VISUAL CONTRACT: PASS` *(diverifikasi 2026-12-29)*
+- **File & Halaman Penpot:** `DerwiGo` ➔ `E1-S4b — Layar Komando (/)` ([Tautan Penpot](https://design.penpot.app/?screen=workspace&team-id=51f2d744-23b9-8138-8008-f14c1806283c&file-id=af0d4999-2a12-80e9-8009-2bdb0027ee25&page-id=104db179-96b1-8050-8009-2bddb9c68da7))
+- **Daftar 6 Board / Frame (`Satu Frame = Satu State`):**
+  1. `01 — Desktop Read-Only Preview` (`1280 × 1412`, ID `104db179-96b1-8050-8009-2bddcc1f53f1`)
+  2. `02 — Desktop SSE Streaming Aktif` (`1280 × 1348`, ID `104db179-96b1-8050-8009-2bddd83b0957`)
+  3. `03 — Desktop Kartu HITL PENDING_APPROVAL` (`1280 × 1298`, ID `104db179-96b1-8050-8009-2bddeb8e94bc`)
+  4. `04 — Desktop Pasca-Approve (APPROVED)` (`1280 × 1298`, ID `104db179-96b1-8050-8009-2be2f5300542`)
+  5. `05 — Desktop Modal Konfirmasi Reset` (`1280 × 900`, ID `104db179-96b1-8050-8009-2be32c76704e`)
+  6. `06 — Mobile Responsive Stack (375px)` (`375 × 2802`, ID `104db179-96b1-8050-8009-2be3439a5c09`)
+- **Daftar Play Flow Aktif (`2` Flow):**
+  1. `Demo One-Take Epik 1 (Desktop)` ➔ mulai dari Frame `01`
+  2. `Mobile Command View (375px)` ➔ mulai dari Frame `06`
+- **Cakupan Interaksi & Reachability:** `20 wired, 0 missing`, `0 broken edges`, `0 unreachable boards` (`6/6` frame terjangkau).
+- **Rekonsiliasi Konstanta Backend (`🟢 Verified`):** Cocok 100% dengan `backend/app/demo_session.py` (`5 run/sesi`, `40 run/hari`, `demo-manager@derwigo.id`), `backend/app/seed.py` (`3 cabang, 6 bahan baku, 3 pemasok, 9 batch, 5 log penjualan`, ongkos `Rp 25.000`/`Rp 30.000`, `BATCH-B-SLM-01`, `PT Pangan Cepat Jakarta` MOQ `5,00 kg`), dan `backend/app/tools.py` (`DEMAND_SPIKE_DELAY` `2x`, `24 jam` lookback, `<12 jam` kritis, `>14 jam` transfer FEFO, serta 5 nama resmi `TOOL_SEQUENCE`: `audit_inventory_and_pos`, `evaluate_internal_transfer`, `compare_supplier_catalog`, `calculate_shelf_life_procurement`, `stage_operational_drafts`).
+- **Pengecualian `[PROTOTYPE-ONLY]` (Non-Kontrak — Dilarang Masuk Kode Produksi):**
+  - `[PROTOTYPE-ONLY] Lanjut ke Hasil HITL` pada Frame `02` *(hanya tombol bantu loncat demo di Penpot; di produksi SSE meluncur otomatis ke Frame `03` saat event `INTERRUPTED_HITL` tiba)*.
+- **Catatan Kalibrasi `antislop` (Mode `DURING`):**
+  - *Design Read:* `ENERGY 1 / RHYTHM 2 / MOTION 1` (*Warm Culinary Ledger*, Light Mode tunggal sesuai `DESIGN.md` §2 sebagai *override* resmi `R-21/R-37`).
+  - *Audit Prototipe:* `0` *em dash* pada teks UI (`R-02`), `0` *copy leak*, `0` *state mixing*, `15/15` kontras teks WCAG AA `≥ 5,37:1` (`R-25`), *nested boxes* di `HitlDecisionCard` diratakan, dan elevasi bayangan dikhususkan untuk titik fokus `HitlDecisionCard` & modal dialog (`R-12`).
+  - *Checklist Runtime untuk `/execute`:* pastikan *modal focus trap* + kembalikan fokus saat tutup (`R-32`), `cursor: pointer` pada tombol aktif & `cursor: not-allowed` saat *disabled* (`R-39`), `min-width: 0` & `flex-shrink: 0` pada baris flex teks panjang + responsivitas menengah `600–1024px` (`antislop-layoutmobile`), serta komentar kode bersih (`antislop-code`).
 
 ---
 
 ## 3. Sisi Gelap & Biaya Laten (*Trade-Off* & Kompromi)
-- **Zero Dependensi Baru:** `backend/requirements.txt` tidak berubah (0 tambahan ukuran image maupun risiko kompatibilitas).
-- **Pemanggilan *In-Process* vs HTTP Loopback:** Jalur `/approve` memanggil fungsi `dispatch_mock_supplier_po()` secara *in-process* demi transaksi tunggal *all-or-nothing* dan 0% risiko *self-HTTP deadlock* di hosting 1-worker; jalur HTTP penuhnya tetap diuji & didemokan langsung melalui `POST /api/mock-suppliers/webhook/po`.
-- **Biaya Savepoint `begin_nested()`:** Menambah ~12 baris penanganan `IntegrityError` di `execution_service.py` serta 1 skenario uji simulasi *race condition* di `pytest` agar cabang *recovery* tidak menjadi *dead code*.
-- **Penyelarasan Tes `E1-S4a`:** 1 tes di `backend/tests/test_hitl_and_reset_api.py` wajib diperbarui secara sadar karena `POST /api/hitl/{draft_id}/approve` kini benar-benar menerbitkan tiket `IN_TRANSIT`, memotong `BATCH-B-SLM-01` (`14.00 → 6.50 kg`), membuat PO, dan mengisi `AuditLog.idempotency_key`.
+- **Zero Dependensi Eksternal Baru:** 0 perubahan `frontend/package.json` (ukuran bundle Vite tetap sangat ringan).
+- **State Colocation di `CommandPage.tsx`:** Jika pengguna berpindah dari `/` ke `/inventory` di tengah streaming SSE, `EventSource` ditutup aman saat *unmount* sehingga jejak langkah sementara tidak tersimpan lintas rute (meski draf final yang sudah tersimpan di DB tetap muncul dari `GET /api/hitl/queue` saat kembali ke `/`).
+- **Filter Client-Side Antrean HITL:** Instan 0 ms dengan counter tab akurat untuk puluhan draf demo, namun bila kelak pasca-lomba draf tumbuh hingga ribuan baris perlu ditingkatkan ke *server-side pagination*.
+- **Ekspansi +1 Berkas CSS (`frontend/src/index.css`):** Menambah 5 baris aditif `.badge-waste` di luar daftar awal Issue #15 (sudah disetujui pada `/design-review #15` Isu 1) demi konsistensi 8/8 badge `DESIGN.md`.
 
 ---
 
 ## 4. Peta Berkas Terdampak (*Blast Radius*)
 
-### Berkas Baru yang Dibuat (2 Berkas)
-- `backend/app/services/execution_service.py` — fungsi linear konkret untuk derivasi UUID v5, pemotongan stok donor atomik + penerbitan `TransferTicket` (`IN_TRANSIT`), pemrosesan *Mock Webhook* PO idempoten (`2A` + `3A` + savepoint `IntegrityError`), dan serialisasi `PurchaseOrderResponse`.
-- `backend/tests/test_downstream_execution_api.py` — rangkaian tes `pytest` lengkap mencakup AC-1 s.d. AC-6, 3 Invariant, 3 Rejection Criteria, dan simulasi *fallback* `IntegrityError`.
+### Berkas Eksisting yang Dimodifikasi (6 Berkas)
+- `frontend/src/index.css` — tambahkan 5 baris class `.badge-waste` dari variabel `--badge-waste-*`.
+- `frontend/src/types/api.ts` — tambahkan tipe sinkron `docs/api/openapi.json` (`WhatIfScenarioCode`, `WhatIfRequest`, `AgentRunMode`, `AgentToolName`, `AgentTraceStatus`, `AgentRunStartResponse`, `AgentTraceEvent`, `HitlStatus`, `HitlDraftResponse`, `HitlApproveResponse`, `ResetCounts`, `DemoResetResponse`).
+- `frontend/src/lib/api.ts` — tambahkan `triggerWhatIf`, `openAgentRunStream`, `fetchHitlQueue`, `approveHitlDraft`, `resetDemoSimulation` *(tanpa `fetchHitlDraft` YAGNI)*.
+- `frontend/src/pages/CommandPage.tsx` — ubah menjadi *One-Take Demo Split View* (1 grid container tunggal untuk `order-*` mobile) dengan pita koneksi kompak, state lokal SSE + HITL + `statusFilter` + Reset, cleanup `EventSource`, dan komposisi 4 komponen modular.
+- `frontend/src/__tests__/App.test.tsx` — perbarui stub `fetch` pada tes 1–4 memakai `mockImplementation` dengan instance `Response` segar per panggilan + cabang rute `/api/hitl/queue` tanpa mengubah *assertion* lama.
+- `frontend/src/__tests__/NavigationAndDemo.test.tsx` — tambahkan cabang rute `/api/hitl/queue` (~3 baris) pada `createApiFetchMock()` tanpa mengubah *assertion* lama.
 
-### Berkas Eksisting yang Dimodifikasi (7 Berkas)
-- `backend/app/schemas.py` — tambahkan `MockSupplierPoRequest`, `PurchaseOrderResponse`, serta perluas `HitlApproveResponse` (`idempotency_key`, `duplicate_prevented`).
-- `backend/app/services/inventory_service.py` — ekstrak fungsi murni `compute_effective_unit_price(supplier, ingredient)` dan pakai ulang di `get_mock_supplier_catalog()`.
-- `backend/app/services/hitl_service.py` — sambungkan `approve_hitl_draft()` ke `execution_service` dalam 1 transaksi atomik (dengan `except ApiError: db.rollback(); raise`), perbarui `_build_approval_summary()`, `_build_approval_metadata()` (17 kunci), dan `message` dinamis.
-- `backend/app/routers/hitl.py` — tambahkan parameter opsional `Idempotency-Key` header (`uuid.UUID | None`) pada `POST /api/hitl/{draft_id}/approve`.
-- `backend/app/routers/mock_suppliers.py` — tambahkan endpoint `POST /api/mock-suppliers/webhook/po` (`require_demo_session`, `201 Created` perdana / `200 OK` *idempotent replay*).
-- `backend/tests/test_hitl_and_reset_api.py` — selaraskan assertion `test_approve_hitl_draft_atomic_updates_status_and_creates_forensic_audit_log` terhadap hasil eksekusi hilir `E2-S2`.
-- `docs/api/openapi.json` — diregenerasi melalui `backend/.venv/bin/python scripts/export_openapi.py`.
+### Berkas Baru yang Dibuat (5 Berkas)
+- `frontend/src/components/command/BranchHealthGrid.tsx` — 3 Kartu Kesehatan Cabang (`grid-cols-3`, badge semantik dinamis `SAFE`/`EXPIRING_SOON`/`CRITICAL`, `.ledger-tabular`, link `/inventory?branch_id=...`).
+- `frontend/src/components/command/WhatIfSimulatorPanel.tsx` — 3 tombol preset 1-klik (`1A`) + tombol Reset + modal dialog konfirmasi aksesibel (`role="dialog"`, `Escape`).
+- `frontend/src/components/command/AgentThoughtTracePanel.tsx` — 5-slot *Fixed Step Progress Ledger* (`1..5`) + badge `REPLAY_MODE` + state error `FAILED`.
+- `frontend/src/components/command/HitlDecisionCard.tsx` — tab filter `Semua`/`Menunggu`/`Disetujui` + counter, kartu sorotan utama (Transfer FEFO vs PO, `snapshot_timestamp`, `WASTE_RISK_WARNING`, `reasoning_summary`, tombol tunggal **Approve** `3A`, feedback pasca-Approve termasuk ID tiket/PO PR #14), dan daftar ringkas pemilih draf.
+- `frontend/src/__tests__/CommandCenter.test.tsx` — suite tes `Vitest` + React Testing Library memverifikasi 3 Invariant UI, 5 UI States, mock `EventSource` 5 langkah, *Approve* (`200`/`409`), dialog konfirmasi *Reset* (`200`/`409`), dan guard *read-only* / Kepala Dapur.
 
-### Scope OUT (Dilarang Disentuh pada Issue #13)
-- `backend/app/models.py`, `backend/migrations/*`, `backend/app/database.py`, `backend/app/demo_session.py`, `backend/tests/conftest.py`.
-- Seluruh berkas di `frontend/` (`E1-S4b`, `E2-S3b`, `E2-S4`, `E2-S5b`).
-- Logika *Pre-Flight State Check* 12 jam, *Edit & Approve* (`MANUAL_OVERRIDE`), *Reject* maks 2×, & *Retry* (`E2-S1`).
-- Endpoint daftar & konfirmasi penerimaan `/logistics` (`IN_TRANSIT → RECEIVED`) serta `/audit-logs` (`E2-S4`).
+### Scope OUT (Dilarang Disentuh pada Issue #15)
+- Seluruh `backend/`, `docs/api/openapi.json`, `frontend/package.json`, `frontend/src/App.tsx`, `frontend/src/context/DemoSessionContext.tsx`, `frontend/src/components/AppShell.tsx`, `frontend/src/components/ReadOnlyBanner.tsx`, `InventoryPage.tsx`, `LogisticsPage.tsx`, `AuditLogsPage.tsx`.
 
 ---
 
 ## 5. Rencana Implementasi *Bottom-Up*
 
-> Analogi alur: kita siapkan **formulir kontrak PO & kalkulator harga bersama** dulu (`schemas.py`, `inventory_service.py`), bangun **mesin eksekusi gudang & webhook anti-ganda** (`execution_service.py`), sambungkan ke **loket Approve HITL & loket Mock Webhook** (`hitl_service.py`, `routers/hitl.py`, `routers/mock_suppliers.py`), perbarui **buku menu OpenAPI** (`openapi.json`), lalu kunci semuanya dengan **tes otomatis `pytest`**.
+> Analogi alur: kita lengkapi dulu **stempel warna & kamus tipe data** (`index.css`, `types/api.ts`), pasang **kabel REST & penerima siaran langsung SSE** (`lib/api.ts`), bangun **4 papan panel modular** (`components/command/*`), rangkai di **ruang komando utama** (`CommandPage.tsx`), lalu kunci seluruh perilakunya dengan **pengujian `Vitest` & uji visual Tier 4**.
 
-### Langkah 1 — Lapisan Skema & Helper Harga Bersama (`backend/app/schemas.py`, `backend/app/services/inventory_service.py`)
-1. **`backend/app/schemas.py`:**
-   - Perluas `HitlApproveResponse` secara *backward-compatible*:
-     - Pertahankan `draft`, `audit_log_id`, `message`, `transfer_ticket_id: uuid.UUID | None = None`, `purchase_order_id: uuid.UUID | None = None`.
-     - Tambahkan `idempotency_key: uuid.UUID | None = None` dan `duplicate_prevented: bool = False`.
-   - Tambahkan `MockSupplierPoRequest` (`model_config = ConfigDict(str_strip_whitespace=True)`):
-     - `idempotency_key: uuid.UUID`
-     - `supplier_id: str = Field(min_length=1, max_length=64)`
-     - `target_branch_id: str = Field(min_length=1, max_length=64)`
-     - `ingredient_id: str = Field(min_length=1, max_length=64)`
-     - `qty: Decimal = Field(ge=Decimal("0.01"), le=Decimal("99999999.99"), decimal_places=2)`
-     - `total_cost_idr: Decimal | None = Field(default=None, ge=Decimal("0.00"), le=Decimal("9999999999.99"), decimal_places=2)`
-   - Tambahkan `PurchaseOrderResponse`:
-     - `po_id: uuid.UUID`, `supplier_id: str`, `target_branch_id: str`, `ingredient_id: str`, `qty: DecimalNumber`, `total_cost_idr: DecimalNumber`, `idempotency_key: uuid.UUID`, `duplicate_prevented: bool`, `status: str`, `created_at: datetime`.
-2. **`backend/app/services/inventory_service.py`:**
-   - Ekstrak fungsi murni `compute_effective_unit_price(supplier: Supplier, ingredient: Ingredient | None) -> Decimal | None` (jika `supplier.unit_price_idr > 0` kembalikan kuantisasi 2 desimal; jika `ingredient is not None` kembalikan `(ingredient.unit_cost_idr * supplier.price_multiplier).quantize(TWO_DECIMAL_PLACES, ROUND_HALF_UP)`; selain itu `None`).
-   - Panggil `compute_effective_unit_price()` dari dalam `get_mock_supplier_catalog()` agar 0 duplikasi logika.
+### Langkah 1 — Fondasi Token CSS, Tipe Kontrak, & Klien API/SSE (`index.css`, `types/api.ts`, `lib/api.ts`)
+1. **`frontend/src/index.css`:** Tambahkan class `.badge-waste` menggunakan `--badge-waste-bg`, `--badge-waste-text`, `--badge-waste-border` tepat di antara `.badge-override` dan `.badge-replay`.
+2. **`frontend/src/types/api.ts`:** Tambahkan seluruh kontrak TypeScript 100% cocok dengan `docs/api/openapi.json` (dan [`backend/app/schemas.py`](../../backend/app/schemas.py#L280-L289) khusus `AgentTraceEvent` karena endpoint SSE memakai `response_model=None`), termasuk 4 field opsional pasca-PR #14 di `HitlApproveResponse` (`transfer_ticket_id`, `purchase_order_id`, `idempotency_key`, `duplicate_prevented`) serta tipe `ApiResult<T>` (`{ ok: true; data: T } | { ok: false; code?: string; status?: number; message: string }`).
+3. **`frontend/src/lib/api.ts`:**
+   - Tambahkan konstanta `ACTION_TIMEOUT_MS = 15_000` dan helper internal `parseErrorMessage(response, fallback)` yang membaca `ErrorResponsePayload` secara aman tanpa crash jika respons bukan JSON.
+   - Implementasikan `fetchHitlQueue(status?, baseUrl?)`, `triggerWhatIf(request, sessionToken, baseUrl?)`, `approveHitlDraft(draftId, sessionToken, baseUrl?)`, dan `resetDemoSimulation(sessionToken, baseUrl?)` *(tanpa `fetchHitlDraft` YAGNI)*.
+   - Implementasikan `openAgentRunStream(streamUrl, handlers, baseUrl?)`: normalisasi `streamUrl` relatif maupun absolut (`https?://`) dengan `getApiBaseUrl(baseUrl)`, tambahkan guard `typeof EventSource === 'undefined'` (aman di `jsdom`), bungkus `JSON.parse(event.data)` dengan `try/catch` (agar frame non-JSON tidak membekukan `isStreaming`), jaga `settled` boolean flag agar saat menerima `INTERRUPTED_HITL` / `FAILED` langsung `settled = true; es.close()` dan mengabaikan `onerror` pasca-tutup, tangani `onerror` jaringan dengan `settled = true; es.close()` + pesan ramah, serta kembalikan fungsi cleanup `() => { settled = true; es.close(); }`.
 
-### Langkah 2 — Lapisan Logika Bisnis Linear (`backend/app/services/execution_service.py`)
-Buat modul baru dengan konstanta eksplisit (`TRANSFER_STATUS_IN_TRANSIT`, `PO_STATUS_SENT`, `PO_DUPLICATE_EVENT_TYPE`, `SYSTEM_ACTOR_ROLE`) dan fungsi datar tanpa abstraksi berlapis:
-1. **`derive_po_idempotency_key(draft_id: uuid.UUID, override_key: uuid.UUID | None = None) -> uuid.UUID`:**
-   - Jika `override_key is not None`, kembalikan `override_key`; selain itu kembalikan `uuid.uuid5(uuid.NAMESPACE_URL, f"derwigo:po:{draft_id}")`.
-2. **`issue_transfer_ticket_for_draft(db: Session, draft: HitlQueue) -> TransferTicket`:**
-   - Guard defensif kolom `nullable` (cadangan bila dipanggil langsung): jika `draft.source_branch_id is None` atau `draft.locked_batch_id is None` → lempar `ApiError(409, "INVALID_HITL_DRAFT_STATE", ...)`.
-   - Kuantisasi `transfer_qty = draft.proposed_transfer_qty.quantize(TWO_DECIMAL_PLACES, rounding=ROUND_HALF_UP)`.
-   - Jalankan Conditional Atomic `UPDATE` dengan opsi seragam **`execution_options(synchronize_session=False)`**:
-     `update(Batch).where(Batch.batch_id == draft.locked_batch_id, Batch.branch_id == draft.source_branch_id, Batch.ingredient_id == draft.ingredient_id, Batch.remaining_qty >= transfer_qty).values(remaining_qty=Batch.remaining_qty - transfer_qty).execution_options(synchronize_session=False)`.
-   - Jika `(result.rowcount or 0) != 1`: periksa `batch = db.get(Batch, draft.locked_batch_id)` untuk pesan error spesifik (batch tak ada / cabang-bahan tidak cocok / `remaining_qty` kurang dari `transfer_qty`) lalu lempar `ApiError(409, "INSUFFICIENT_DONOR_BATCH_STOCK", ..., detail={...})`.
-   - Buat `ticket = TransferTicket(source_branch_id=draft.source_branch_id, target_branch_id=draft.target_branch_id, locked_batch_id=draft.locked_batch_id, ingredient_id=draft.ingredient_id, qty=transfer_qty, status=TRANSFER_STATUS_IN_TRANSIT)`, panggil `db.add(ticket)` dan `db.flush()` (tanpa `commit` sendiri agar atomik bersama `/approve`), lalu kembalikan `ticket`.
-3. **Helper *Fingerprint* & Audit Duplikat:**
-   - `_assert_po_fingerprint_matches(existing: PurchaseOrder, payload: MockSupplierPoRequest, normalized_qty: Decimal) -> None`: bandingkan `supplier_id`, `target_branch_id`, `ingredient_id`, dan `existing.qty.quantize(TWO_DECIMAL_PLACES) == normalized_qty`. Jika ada yang berbeda → lempar `ApiError(409, "IDEMPOTENCY_KEY_PAYLOAD_MISMATCH", ..., detail={"idempotency_key": str(payload.idempotency_key), "existing_po_id": str(existing.po_id)})`.
-   - `_handle_duplicate_po(db: Session, existing: PurchaseOrder, payload: MockSupplierPoRequest, normalized_qty: Decimal) -> tuple[PurchaseOrder, bool]`: panggil `_assert_po_fingerprint_matches(...)`, set `existing.duplicate_prevented = True`, sisipkan 1 `AuditLog(event_type=PO_DUPLICATE_EVENT_TYPE, actor_role=SYSTEM_ACTOR_ROLE, summary=..., idempotency_key=existing.idempotency_key, manual_override=False, metadata_json={...})`, jalankan `db.flush()` saja (tanpa `commit`), lalu kembalikan `(existing, True)`.
-4. **`dispatch_mock_supplier_po(db: Session, payload: MockSupplierPoRequest, *, commit: bool = True) -> tuple[PurchaseOrder, bool]`:**
-   - Bungkus helper internal `_dispatch_mock_supplier_po_core(db, payload) -> tuple[PurchaseOrder, bool]` dengan manajemen transaksi tunggal: saat `commit=True`, jalankan di dalam **1 blok `try` menyeluruh** (mencakup Langkah A–D + `db.commit(); db.refresh(po)`) dengan urutan tangkap eksplisit: `except ApiError:` (`db.rollback(); raise`) → `except IntegrityError:` (`db.rollback(); raise`, agar non-idempotency `IntegrityError` tetap menuju `409 INTEGRITY_CONFLICT`) → `except SQLAlchemyError as exc:` (`db.rollback(); raise ApiError(503, "DATABASE_UNAVAILABLE", ...) from exc`). Saat `commit=False`, panggil `_dispatch_mock_supplier_po_core()` langsung agar transaksi & error dikelola secara atomik oleh `approve_hitl_draft()`.
-   - Isi `_dispatch_mock_supplier_po_core(db, payload)`:
-     - Normalisasi `normalized_qty = payload.qty.quantize(TWO_DECIMAL_PLACES, rounding=ROUND_HALF_UP)`.
-     - Langkah A (*Pre-Lookup*): cari `existing = db.scalar(select(PurchaseOrder).where(PurchaseOrder.idempotency_key == payload.idempotency_key))`. Jika ditemukan → kembalikan `_handle_duplicate_po(db, existing, payload, normalized_qty)`.
-     - Langkah B (Validasi Master `404` & Kecocokan Bahan Pemasok `409`): pastikan `Supplier`, `Branch`, dan `Ingredient` ada di DB (`SUPPLIER_NOT_FOUND` / `BRANCH_NOT_FOUND` / `INGREDIENT_NOT_FOUND`); lalu cek bila `supplier.ingredient_id is not None and supplier.ingredient_id != ingredient.id` → lempar `ApiError(409, "SUPPLIER_INGREDIENT_MISMATCH", ...)`.
-     - Langkah C (Penentuan `total_cost_idr` — `Opsi 1`): jika `payload.total_cost_idr is not None`, kuantisasi ke 2 desimal; jika `None`, hitung `effective_price = compute_effective_unit_price(supplier, ingredient) or Decimal("0.00")` lalu `(effective_price * normalized_qty).quantize(TWO_DECIMAL_PLACES, rounding=ROUND_HALF_UP)`.
-     - Langkah D (Insert dilindungi Savepoint `begin_nested()`): bungkus `db.add(po)` + `db.flush()` di dalam `with db.begin_nested():`. Jika terjadi `IntegrityError`, baca ulang `existing` berdasarkan `idempotency_key`; jika ketemu → kembalikan `_handle_duplicate_po(db, existing, payload, normalized_qty)`, jika `None` → *re-raise* `IntegrityError`. Kembalikan `(po, False)`.
-5. **`to_purchase_order_response(po: PurchaseOrder) -> PurchaseOrderResponse`:**
-   - Serialisasi DTO dengan `ensure_utc(po.created_at)`.
+### Langkah 2 — 4 Komponen Presentasional Modular (`frontend/src/components/command/*`)
+1. **`BranchHealthGrid.tsx`:**
+   - Petakan `health_status` secara eksplisit: `SAFE` ➔ `{ badgeClass: 'badge-safe', label: 'SAFE' }`, `EXPIRING_SOON` ➔ `{ badgeClass: 'badge-expiring', label: 'EXPIRING_SOON' }`, `CRITICAL` ➔ `{ badgeClass: 'badge-override', label: 'CRITICAL' }`.
+   - Render 3 kartu sejajar (`grid grid-cols-1 gap-4 md:grid-cols-3`) lengkap dengan `code`, `name`, `location`, `expiring_batch_count`, `critical_ingredient_count`, `transfer_cost_base_idr` (`.ledger-tabular`), dan `<Link to="/inventory?branch_id=...">Lihat stok</Link>`. Kunci teks state `loading` (`"Memuat daftar cabang dan status stok…"` di atas 3 kartu skeleton krem), `empty` (`"Belum ada data cabang terdaftar. Jalankan seeder baseline untuk mengisi 3 cabang awal."`), dan `error` + tombol **`Coba Lagi`** agar 100% kompatibel dengan `NavigationAndDemo.test.tsx`.
+2. **`WhatIfSimulatorPanel.tsx`:**
+   - Render 3 tombol preset 1-klik (`DEMAND_SPIKE_DELAY` dengan teks tombol *"Jalankan Simulasi Lonjakan"*, `EXPIRY_SURPLUS_RESCUE`, `MOQ_WASTE_TRAP`) beserta deskripsi 1 baris tiap skenario, tombol **Reset Data Simulasi** (outline crimson/border strong), banner panduan saat *read-only* / Kepala Dapur, dan pesan error/sukses reset.
+   - Render modal dialog konfirmasi Reset aksesibel (`role="dialog"`, `aria-modal="true"`, `aria-labelledby`, listener `keydown` `Escape`, tombol *"Batal"* & *"Ya, Reset Semua Data"*).
+3. **`AgentThoughtTracePanel.tsx`:**
+   - Definisikan konstanta `AGENT_STEPS` (5 langkah tetap sesuai `TOOL_SEQUENCE` backend).
+   - Render header dengan badge `REPLAY_MODE` (`badge-replay`) bila mode replay aktif atau status `LIVE_GEMINI` (`badge-transit`), daftar 5 slot (`aria-live="polite"`) yang menampilkan status tiap langkah (`Menunggu`, `Berjalan`, `Selesai`, `Replay`, `Jeda HITL`, `Gagal`), `summary`, `tool_name` monospace, dan kotak error crimson bila `streamError` muncul.
+4. **`HitlDecisionCard.tsx`:**
+   - Terima `statusFilter` & `onFilterChange` dari `CommandPage` (1 sumber kebenaran state); render 3 tab filter (`Semua`, `Menunggu`, `Disetujui`) beserta counter jumlah masing-masing, skeleton saat `loading`, pesan ajakan What-If saat `empty`, dan kotak error + tombol **`Muat Ulang Antrean`** saat `error`.
+   - Pada kartu sorotan utama (draf terpilih): tampilkan header cabang + bahan + status utama + badge sekunder hasil saringan `draft.badges.filter((b) => b !== draft.status)` (mencegah `PENDING_APPROVAL` tampil ganda; `PENDING_APPROVAL` ➔ `badge-pending`, `APPROVED` ➔ `badge-safe`, `EXPIRING_SOON` ➔ `badge-expiring`, `WASTE_RISK_WARNING` ➔ `badge-waste`, `REPLAY_MODE` ➔ `badge-replay`), 2 blok perbandingan berdampingan (**Rencana Transfer FEFO** dengan teks fallback bila `proposed_transfer_qty === 0` vs **Rencana PO Pemasok** dengan teks fallback bila `proposed_po_qty === 0`, semuanya memakai `.ledger-tabular`), `snapshot_timestamp` monospace, `reasoning_summary`, banner hasil *Approve* persisten (menampilkan `message`, `audit_log_id`, dan bila ada `transfer_ticket_id` / `purchase_order_id` / `idempotency_key`), tombol tunggal aktif **Approve** (`3A`, emerald, `disabled` bila `!canMutate || isApproving || draft.status !== 'PENDING_APPROVAL'`), catatan jujur ruang Epik 2 (*Edit & Reject tersedia di E2-S1*), serta daftar ringkas draf lain di bawah kartu untuk berpindah sorotan.
 
-### Langkah 3 — Integrasi Atomik & *Thin Routers* (`hitl_service.py`, `routers/hitl.py`, `routers/mock_suppliers.py`, `openapi.json`)
-1. **`backend/app/services/hitl_service.py`:**
-   - Perbarui signature `approve_hitl_draft(db: Session, draft_id: uuid.UUID, idempotency_key: uuid.UUID | None = None) -> HitlApproveResponse`.
-   - Bungkus seluruh blok transaksi dengan urutan catch eksplisit: **`except ApiError: db.rollback(); raise`** → **`except IntegrityError: db.rollback(); raise`** → **`except SQLAlchemyError as exc: db.rollback(); raise ApiError(503, "DATABASE_UNAVAILABLE", ...) from exc`** (hapus `db.rollback()` duplikat pada cabang `rowcount != 1` karena sudah ditangani `except ApiError:`), sehingga kegagalan bisnis/DB di langkah mana pun **selalu me-rollback status `APPROVED` kembali ke `PENDING_APPROVAL`**.
-   - Tepat setelah Conditional Atomic `UPDATE` `PENDING_APPROVAL → APPROVED` berhasil (`rowcount == 1`), jalankan **guard terpusat `INVALID_HITL_DRAFT_STATE`** (sebelum menyentuh tabel `batches`): tolak `409 INVALID_HITL_DRAFT_STATE` bila (`proposed_transfer_qty > 0` namun `source_branch_id is None` atau `locked_batch_id is None`) atau (`proposed_po_qty > 0` namun `proposed_supplier_id is None`).
-   - Eksekusi hilir:
-     - Jika `draft.proposed_transfer_qty > Decimal("0.00")`: panggil `transfer_ticket = issue_transfer_ticket_for_draft(db, draft)`.
-     - Jika `draft.proposed_po_qty > Decimal("0.00")`: bangun `resolved_key = derive_po_idempotency_key(draft.draft_id, idempotency_key)`, lalu panggil `purchase_order, duplicate_prevented = dispatch_mock_supplier_po(db, MockSupplierPoRequest(...), commit=False)`.
-   - Tangkap variabel lokal **sebelum `db.commit()`** (`transfer_ticket_id`, `purchase_order_id`, `resolved_idempotency_key`) agar tidak memicu *expired lazy SELECT* pasca-commit.
-   - Perbarui `_build_approval_metadata()` menjadi 17 kunci (13 kunci `E1-S4a` + 4 kunci hilir JSON-safe: `transfer_ticket_id`, `purchase_order_id`, `idempotency_key` sebagai `str(...) if ... else None`, serta `duplicate_prevented: bool`) dan simpan `AuditLog.idempotency_key = resolved_idempotency_key`.
-   - Eksekusi tepat **1 `db.commit()` atomik** di akhir, `db.refresh(audit_log)`, dan kembalikan `HitlApproveResponse` dengan `transfer_ticket_id`, `purchase_order_id`, `idempotency_key`, `duplicate_prevented`, serta `message` dinamis yang akurat.
-2. **`backend/app/routers/hitl.py`:**
-   - Tambahkan parameter opsional `idempotency_key: Annotated[uuid.UUID | None, Header(alias="Idempotency-Key")] = None` pada `approve_hitl_draft_endpoint()` dan teruskan ke `hitl_service.approve_hitl_draft(...)`.
-3. **`backend/app/routers/mock_suppliers.py`:**
-   - Tambahkan `POST /api/mock-suppliers/webhook/po` (`operation_id="receiveMockSupplierPoWebhook"`, `status_code=201`, `response_model=PurchaseOrderResponse`, `dependencies=[Depends(require_demo_session)]`, `responses={200: {"model": PurchaseOrderResponse}, 401/404/409/422/503: {"model": ErrorResponse}}`).
-   - Panggil `po, is_duplicate = execution_service.dispatch_mock_supplier_po(db=db, payload=payload, commit=True)`. Jika `is_duplicate` bernilai `True`, set `response.status_code = 200`. Kembalikan `execution_service.to_purchase_order_response(po)`.
-4. **Ekspor Kontrak OpenAPI:** Jalankan `backend/.venv/bin/python scripts/export_openapi.py` untuk memperbarui & memvalidasi `docs/api/openapi.json`.
+### Langkah 3 — Orkestrasi Layar Komando (`frontend/src/pages/CommandPage.tsx`)
+1. Ringkas `/api/health` menjadi **pita status koneksi kompak** di bagian atas (tetap memuat teks `/memeriksa koneksi backend/i`, badge `CONNECTED`/`DEGRADED`/`TIMEOUT`/`OFFLINE`, pesan status, waktu cek, & tombol *"Coba Hubungkan Ulang"*).
+2. Susun tata letak *One-Take Demo Split View* (`DESIGN.md` §4) di dalam **1 grid container tunggal (`grid grid-cols-1 gap-6 lg:grid-cols-12`)** agar CSS `order-*` mobile bekerja nyata:
+   - `BranchHealthGrid`: `order-3 lg:order-1 lg:col-span-12` (mobile di bawah, desktop baris atas penuh).
+   - Kolom kiri (`WhatIfSimulatorPanel` + `AgentThoughtTracePanel`): `order-2 lg:order-2 lg:col-span-5`.
+   - Kolom kanan (`HitlDecisionCard` *sticky*): `order-1 lg:order-3 lg:col-span-7` (saat ada draf aktif tampil paling atas di mobile, sesuai `DESIGN.md` §4).
+3. Kelola state lokal (`statusFilter`, `hitlState`, `selectedDraftId`, `approveResult`, trace 5 slot) dengan `useRef<(() => void) | null>(null)` untuk cleanup `EventSource` saat *unmount* maupun sebelum memulai run baru:
+   - Mount: jalankan `runHealthCheck()` dan `loadHitlQueue()` secara paralel.
+   - Klik Preset: panggil `triggerWhatIf()` (jika `401`, tampilkan pesan ramah aktivasi ulang Sesi Demo 1-Klik), simpan mode run, reset 5 slot trace, buka `openAgentRunStream()`, perbarui slot per `step_index`, dan pada `INTERRUPTED_HITL` panggil `loadHitlQueue(event.draft_id)` agar draf baru langsung tersorot (otomatis alihkan `statusFilter` ke `'ALL'` bila sebelumnya di `'APPROVED'`).
+   - Klik Approve: panggil `approveHitlDraft()`. Jika `200`, perbarui draf & tampilkan banner `approveResult`, alihkan `statusFilter` ke `'ALL'` bila sebelumnya di `'PENDING_APPROVAL'` agar kartu & nomor tiket/PO yang baru disahkan tetap terlihat jelas oleh juri, lalu panggil `void retryBranches()`. Jika `409`, tampilkan error ramah & panggil `void loadHitlQueue()` untuk menyinkronkan status kartu; jika `401`, tampilkan pesan aktivasi ulang Sesi Demo 1-Klik.
+   - Konfirmasi Reset: panggil `resetDemoSimulation()` (jika `401`/`409`/`503`, tampilkan pesan ramah di panel/dialog tanpa crash), tutup modal saat `200`, bersihkan trace SSE & `approveResult`, muat ulang `loadHitlQueue()` (`[]`), dan panggil `void retryBranches()`.
 
-### Langkah 4 — Lapisan Tes Backend (`backend/tests/test_downstream_execution_api.py`, `backend/tests/test_hitl_and_reset_api.py`)
-1. **Suite Baru `backend/tests/test_downstream_execution_api.py` (T2 — Logika Bisnis Kritikal):**
-   - `test_approve_draft_with_transfer_and_po_executes_atomically`: cek `200`, `transfer_ticket_id` & `purchase_order_id` & `idempotency_key` non-null, `Batch.remaining_qty` berkurang tepat `14.00 → 6.50`, `TransferTicket(status="IN_TRANSIT", locked_batch_id="BATCH-B-SLM-01")`, `PurchaseOrder(status="SENT_TO_MOCK_WEBHOOK", duplicate_prevented=False)`, dan tepat 1 `AuditLog` (`HITL_APPROVED`, `idempotency_key` cocok, 17 kunci `metadata_json`).
-   - `test_approve_draft_transfer_only_and_po_only`: cek kombinasi parsial (Transfer saja → `purchase_order_id=None`, `idempotency_key=None`; PO saja → `transfer_ticket_id=None`, stok `batches` utuh).
-   - `test_approve_insufficient_donor_stock_rolls_back_completely`: kurangi stok `BATCH-B-SLM-01` hingga `< proposed_transfer_qty` → `409 INSUFFICIENT_DONOR_BATCH_STOCK`, draf tetap `PENDING_APPROVAL`, 0 `TransferTicket`, 0 `PurchaseOrder`, 0 `AuditLog`.
-   - `test_approve_invalid_nullable_draft_state_rolls_back`: draf dengan `proposed_transfer_qty > 0` & `locked_batch_id=None` (dan `proposed_po_qty > 0` & `proposed_supplier_id=None`) → `409 INVALID_HITL_DRAFT_STATE` + rollback penuh.
-   - `test_approve_with_custom_idempotency_key_header_replay_and_mismatch`: header `Idempotency-Key` valid dipakai; jika sudah ada dengan payload identik → `200` reuse PO lama (`duplicate_prevented=True`, 2 `AuditLog`: `PO_DUPLICATE_PREVENTED` + `HITL_APPROVED`); jika payload berbeda → `409 IDEMPOTENCY_KEY_PAYLOAD_MISMATCH` + rollback penuh (stok donor utuh, draf tetap `PENDING_APPROVAL`); jika header bukan UUID → `422`.
-   - `test_mock_webhook_po_first_call_201_and_idempotent_replay_200`: kirim perdana tanpa `total_cost_idr` → `201 Created`, `total_cost_idr` dihitung otomatis dari katalog resmi, `duplicate_prevented=False`; kirim ulang dengan UUID & isi inti sama → `200 OK`, `po_id` identik, `duplicate_prevented=True`, tetap tepat 1 baris `purchase_orders`, +1 `AuditLog` (`PO_DUPLICATE_PREVENTED`).
-   - `test_mock_webhook_po_payload_mismatch_returns_409`: kirim ulang UUID sama dengan `qty`/`supplier_id`/`ingredient_id` berbeda → `409 IDEMPOTENCY_KEY_PAYLOAD_MISMATCH`, PO asli tidak berubah.
-   - `test_mock_webhook_po_savepoint_recovers_from_concurrent_integrity_error`: simulasikan `IntegrityError` saat `flush()` di dalam `begin_nested()` ketika baris PO dengan `idempotency_key` sama sudah tersimpan → pulih mulus mengembalikan replay `200`/`duplicate_prevented=True` (bukan `409 INTEGRITY_CONFLICT` atau `503`).
-   - `test_mock_webhook_po_auth_401_not_found_404_validation_422_and_db_503`: verifikasi guard `401 DEMO_SESSION_REQUIRED`, `404` (`SUPPLIER_NOT_FOUND`/`BRANCH_NOT_FOUND`/`INGREDIENT_NOT_FOUND`), `409 SUPPLIER_INGREDIENT_MISMATCH` untuk pemasok khusus bahan lain, `422 VALIDATION_ERROR` (UUID buruk / `qty <= 0` / `total_cost_idr < 0`), dan `503 DATABASE_UNAVAILABLE` ter-sanitasi dengan `rollback()` sejak kueri pertama.
-2. **Penyelarasan `backend/tests/test_hitl_and_reset_api.py`:**
-   - Perbarui assertion `test_approve_hitl_draft_atomic_updates_status_and_creates_forensic_audit_log` agar memverifikasi `transfer_ticket_id` & `purchase_order_id` non-null, `audit.idempotency_key` terisi, `BATCH-B-SLM-01` berkurang `14.00 → 6.50`, dan 17 kunci `metadata_json`.
+### Langkah 4 — Tes Otomatis `Vitest` & Verifikasi Visual Tier 4
+1. **Penyelarasan Tes Eksisting (`App.test.tsx`, `NavigationAndDemo.test.tsx`):** Perbarui stub `fetch` pada tes 1–4 `App.test.tsx` menggunakan `mockImplementation` (membuat objek `Response` baru tiap panggilan agar bebas `Body has already been read`) + rute `/api/hitl/queue` ➔ `200 []`, serta tambahkan rute `/api/hitl/queue` ➔ `200 []` di `NavigationAndDemo.test.tsx` tanpa mengubah satu pun ekspektasi asli `E1-S1b`/`E1-S2`.
+2. **Suite Tes Baru (`frontend/src/__tests__/CommandCenter.test.tsx`):**
+   - **Invariant #1 (Badge Semantik Dinamis):** Render 3 cabang dengan status `CRITICAL`, `EXPIRING_SOON`, dan `SAFE` ➔ verifikasi class masing-masing (`badge-override`, `badge-expiring`, `badge-safe`, bukan `badge-safe` semua!) serta 0 duplikasi lencana `PENDING_APPROVAL` pada Kartu HITL.
+   - **Invariant #2 (Guard Akses & Dialog Reset):**
+     - Mode *read-only preview* (`!session_active`): seluruh tombol preset What-If, Reset, dan Approve `disabled`.
+     - Mode *Kepala Dapur* (`KITCHEN_HEAD` saat sesi demo aktif): seluruh tombol mutasi `disabled` dengan banner pengingat peran.
+     - Klik Reset ➔ dialog konfirmasi terbuka (`role="dialog"`), `POST /api/demo/reset` belum terpanggil sebelum klik *"Ya, Reset Semua Data"*; tekan `Escape` menutup dialog tanpa memanggil API.
+   - **Alur End-to-End Mock SSE 5 Langkah (`EventSource` stub) ➔ Sorotan HITL ➔ Approve:**
+     - Klik *"Jalankan Simulasi Lonjakan"* ➔ `POST /api/agent/what-if` dipanggil dengan `X-Demo-Session`, tombol Reset & preset terkunci saat streaming, 5 event SSE mengalir (termasuk `REPLAY_MODE` badge), `EventSource.close()` dipanggil saat `INTERRUPTED_HITL`, `GET /api/hitl/queue` terpanggil & draf baru (termasuk badge `WASTE_RISK_WARNING` memakai `.badge-waste`) tersorot.
+     - Klik **Approve** (termasuk saat sedang di tab `Menunggu`) ➔ `POST /api/hitl/{draft_id}/approve` dipanggil, status berubah `APPROVED`, badge `PENDING_APPROVAL` hilang, kartu tetap tersorot dengan feedback `message` & `transfer_ticket_id`, dan `GET /api/branches` terpanggil ulang.
+   - **Filter Client-Side & Error Handling (`401` / `409` / `503` / SSE `FAILED` & JSON Rusak):**
+     - Perpindahan tab `Semua` / `Menunggu` / `Disetujui` menyaring akurat dengan counter tanpa memanggil `fetch` ulang.
+     - Error `401` pada mutasi menampilkan pesan aktivasi ulang Sesi Demo 1-Klik; error `409` pada Approve memicu sinkronisasi ulang `GET /api/hitl/queue`; error `409` saat Reset, event `FAILED` / `onerror` SSE, maupun frame JSON rusak di `EventSource.onmessage` menampilkan kotak error crimson ramah dan membuka kembali tombol (tidak membekukan `isStreaming`).
+     - *Unmount* komponen di tengah SSE memanggil `EventSource.close()`.
 
 ---
 
-## 6. Matriks Verifikasi & Kriteria Kelayakan (*Four-Tier Quality Gate*)
-- **Tier 1 (Lint & Static AST):** `backend/.venv/bin/ruff check backend` → 0 error, 0 warning.
-- **Tier 2 (Automated Tests):** `backend/.venv/bin/pytest backend/tests` → 100% lulus (seluruh suite baru + seluruh suite regresi lama).
-- **Tier 3 (Compile & OpenAPI Sanity):** `backend/.venv/bin/python -m compileall backend/app` (exit code 0) + `backend/.venv/bin/python scripts/export_openapi.py --validate` (`[OK]` memuat `POST /api/mock-suppliers/webhook/po` & field baru `HitlApproveResponse`).
-- **Tier 4 (Visual Regression):** **BYPASS** (*Pure Backend — Zero UI Footprint*).
+## 6. Checklist Verifikasi Akhir (DoD)
+- [ ] **Tier 1 (Type-Check):** `npm run build` (`tsc -p tsconfig.app.json --noEmit`) di `frontend/` lulus `0` error.
+- [ ] **Tier 2 (Automated Tests — `Vitest`):** `npm test` di `frontend/` lulus 100% (`App.test.tsx`, `NavigationAndDemo.test.tsx`, & `CommandCenter.test.tsx` seluruhnya hijau).
+- [ ] **Tier 3 (Production Build):** `vite build` sukses Exit Code `0` tanpa warning aset/CSS rusak.
+- [ ] **Tier 4 (Visual Gate — Jalur 3 Active Visual UI):** Verifikasi visual viewport utuh Light Mode *Warm Culinary Ledger* pada desktop (`1280px`) & mobile (`375px`) sesuai `DESIGN.md` (0 horizontal overflow, badge dinamis kontras, *One-Take Demo Split View* rapi).
+- [ ] **Hygiene & Scope Guard:** 0 perubahan pada `backend/`, `docs/api/openapi.json`, `frontend/package.json`, `App.tsx`, `DemoSessionContext.tsx`, dan `AppShell.tsx`.

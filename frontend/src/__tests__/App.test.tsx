@@ -44,6 +44,9 @@ describe('DerwiGo App shell health states', () => {
         if (String(input).endsWith('/api/branches')) {
           return Promise.resolve(mockJsonResponse([], 200));
         }
+        if (String(input).includes('/api/hitl/queue')) {
+          return Promise.resolve(mockJsonResponse([], 200));
+        }
         return new Promise<Response>((resolve) => {
           resolveHealthFetch = resolve;
         });
@@ -66,11 +69,15 @@ describe('DerwiGo App shell health states', () => {
   it('renders CONNECTED badge when backend returns 200 ok', async () => {
     vi.stubGlobal(
       'fetch',
-      vi
-        .fn()
-        .mockResolvedValue(
+      vi.fn((input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.endsWith('/api/branches') || url.includes('/api/hitl/queue')) {
+          return Promise.resolve(mockJsonResponse([], 200));
+        }
+        return Promise.resolve(
           mockJsonResponse({ status: 'ok', database: 'connected' }, 200),
-        ),
+        );
+      }),
     );
 
     render(<App />);
@@ -86,11 +93,15 @@ describe('DerwiGo App shell health states', () => {
   it('renders DEGRADED state safely when backend returns 503', async () => {
     vi.stubGlobal(
       'fetch',
-      vi
-        .fn()
-        .mockResolvedValue(
+      vi.fn((input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.endsWith('/api/branches') || url.includes('/api/hitl/queue')) {
+          return Promise.resolve(mockJsonResponse([], 200));
+        }
+        return Promise.resolve(
           mockJsonResponse({ status: 'degraded', database: 'unavailable' }, 503),
-        ),
+        );
+      }),
     );
 
     render(<App />);
@@ -108,7 +119,7 @@ describe('DerwiGo App shell health states', () => {
     const user = userEvent.setup();
     let healthCalls = 0;
     const fetchMock = vi.fn((input: RequestInfo | URL) => {
-      if (String(input).endsWith('/api/branches')) {
+      if (String(input).endsWith('/api/branches') || String(input).includes('/api/hitl/queue')) {
         return Promise.resolve(mockJsonResponse([], 200));
       }
       healthCalls += 1;

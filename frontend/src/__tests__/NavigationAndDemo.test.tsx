@@ -103,6 +103,10 @@ function createApiFetchMock(options?: {
       );
     }
 
+    if (url.includes('/api/hitl/queue')) {
+      return Promise.resolve(jsonResponse([]));
+    }
+
     return Promise.resolve(jsonResponse({}, 404));
   });
 }

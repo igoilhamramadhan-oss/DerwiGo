@@ -5,6 +5,7 @@ import type {
   ApiResult,
   AuditActorRole,
   AuditLogResponse,
+  BranchCreate,
   BranchSummary,
   DemoActivateResponse,
   DemoResetResponse,
@@ -18,8 +19,10 @@ import type {
   HitlRejectRequest,
   HitlRejectResponse,
   HitlStatus,
+  IngredientCreate,
   IngredientResponse,
   InventoryBatchResponse,
+  MessageResponse,
   OverrideConfirmationDetail,
   OverrideRiskReason,
   PreflightStaleDetail,
@@ -29,6 +32,7 @@ import type {
   SalesLogItem,
   SalesLogResponse,
   SupplierCatalogItem,
+  SupplierCreate,
   SupplierResponse,
   TransferConfirmRequest,
   TransferConfirmResponse,
@@ -1100,4 +1104,127 @@ export async function fetchAuditLogs(
     }
     return { ok: false, message: 'Tidak dapat memuat jejak audit. Periksa koneksi backend.' };
   }
+}
+
+async function mutateMasterData<T>(
+  path: string,
+  method: 'POST' | 'PUT' | 'DELETE',
+  sessionToken: string | null,
+  body?: unknown,
+  baseUrl: string = getApiBaseUrl(),
+): Promise<ApiResult<T>> {
+  try {
+    const response = await requestWithTimeout(
+      `${getApiBaseUrl(baseUrl)}${path}`,
+      {
+        method,
+        headers: buildAuthHeaders(sessionToken, body !== undefined),
+        body: body !== undefined ? JSON.stringify(body) : undefined,
+      },
+      ACTION_TIMEOUT_MS,
+    );
+    if (!response.ok) {
+      return parseErrorResult(response, 'Operasi Master Data gagal diproses oleh server.');
+    }
+    const payload = (await response.json()) as T;
+    return { ok: true, data: payload };
+  } catch (error) {
+    if (error instanceof DOMException && error.name === 'AbortError') {
+      return { ok: false, message: 'Operasi Master Data melewati batas waktu 15 detik.' };
+    }
+    return { ok: false, message: 'Koneksi terputus saat menyimpan perubahan Master Data.' };
+  }
+}
+
+export function createBranch(
+  payload: BranchCreate,
+  sessionToken: string | null,
+): Promise<ApiResult<BranchSummary>> {
+  return mutateMasterData<BranchSummary>('/api/branches', 'POST', sessionToken, payload);
+}
+
+export function updateBranch(
+  branchId: string,
+  payload: BranchCreate,
+  sessionToken: string | null,
+): Promise<ApiResult<BranchSummary>> {
+  return mutateMasterData<BranchSummary>(
+    `/api/branches/${encodeURIComponent(branchId)}`,
+    'PUT',
+    sessionToken,
+    payload,
+  );
+}
+
+export function deleteBranch(
+  branchId: string,
+  sessionToken: string | null,
+): Promise<ApiResult<MessageResponse>> {
+  return mutateMasterData<MessageResponse>(
+    `/api/branches/${encodeURIComponent(branchId)}`,
+    'DELETE',
+    sessionToken,
+  );
+}
+
+export function createIngredient(
+  payload: IngredientCreate,
+  sessionToken: string | null,
+): Promise<ApiResult<IngredientResponse>> {
+  return mutateMasterData<IngredientResponse>('/api/ingredients', 'POST', sessionToken, payload);
+}
+
+export function updateIngredient(
+  ingredientId: string,
+  payload: IngredientCreate,
+  sessionToken: string | null,
+): Promise<ApiResult<IngredientResponse>> {
+  return mutateMasterData<IngredientResponse>(
+    `/api/ingredients/${encodeURIComponent(ingredientId)}`,
+    'PUT',
+    sessionToken,
+    payload,
+  );
+}
+
+export function deleteIngredient(
+  ingredientId: string,
+  sessionToken: string | null,
+): Promise<ApiResult<MessageResponse>> {
+  return mutateMasterData<MessageResponse>(
+    `/api/ingredients/${encodeURIComponent(ingredientId)}`,
+    'DELETE',
+    sessionToken,
+  );
+}
+
+export function createSupplier(
+  payload: SupplierCreate,
+  sessionToken: string | null,
+): Promise<ApiResult<SupplierResponse>> {
+  return mutateMasterData<SupplierResponse>('/api/suppliers', 'POST', sessionToken, payload);
+}
+
+export function updateSupplier(
+  supplierId: string,
+  payload: SupplierCreate,
+  sessionToken: string | null,
+): Promise<ApiResult<SupplierResponse>> {
+  return mutateMasterData<SupplierResponse>(
+    `/api/suppliers/${encodeURIComponent(supplierId)}`,
+    'PUT',
+    sessionToken,
+    payload,
+  );
+}
+
+export function deleteSupplier(
+  supplierId: string,
+  sessionToken: string | null,
+): Promise<ApiResult<MessageResponse>> {
+  return mutateMasterData<MessageResponse>(
+    `/api/suppliers/${encodeURIComponent(supplierId)}`,
+    'DELETE',
+    sessionToken,
+  );
 }

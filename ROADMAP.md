@@ -42,9 +42,9 @@
 - [x] **E2-S4** *(Depends: E1-S2, E2-S2)* **[Covers: FR-02, FR-11, FR-12, RULE-12]** — Halaman **Logistik Dapur (`/logistics`)** & **Jejak Audit (`/audit-logs`)**: fokus otomatis *Role Switcher* Kepala Dapur dengan tombol **"Konfirmasi Barang Diterima"** (`IN_TRANSIT` → `RECEIVED`) dan tabel Audit Log kronologis permanen per sesi. — *(Prasasti: [`docs/epics/e2-s4-logistics-audit.md`](./docs/epics/e2-s4-logistics-audit.md))*
   - [x] **E2-S4a** Backend API Logistik Transfer FEFO (`IN_TRANSIT` → `RECEIVED`), Daftar PO, & Jejak Audit + `pytest` & `openapi.json` (Issue #21)
   - [x] **E2-S4b** Frontend `/logistics` (fokus otomatis *Role Switcher* Kepala Dapur + tombol *"Konfirmasi Barang Diterima"*) & `/audit-logs` (Issue #33)
-- [ ] **E2-S5** `[P]` *(Depends: E1-S2, E2-S3)* **[Covers: FR-15, RULE-11]** — **CRUD Master Data di `/inventory` (`1B`):** form tambah, edit, dan hapus **Cabang**, **Katalog Bahan Baku**, serta **Pemasok (*Mock API*)** lengkap dengan proteksi integritas bila masih terikat *batch* aktif, antrean HITL, atau tiket `IN_TRANSIT`. — *(Prasasti: [`docs/epics/e2-s3-s5-inventory-master-data.md`](./docs/epics/e2-s3-s5-inventory-master-data.md))*
+- [x] **E2-S5** `[P]` *(Depends: E1-S2, E2-S3)* **[Covers: FR-15, RULE-11]** — **CRUD Master Data di `/inventory` (`1B`):** form tambah, edit, dan hapus **Cabang**, **Katalog Bahan Baku**, serta **Pemasok (*Mock API*)** lengkap dengan proteksi integritas bila masih terikat *batch* aktif, antrean HITL, atau tiket `IN_TRANSIT`. — *(Prasasti: [`docs/epics/e2-s3-s5-inventory-master-data.md`](./docs/epics/e2-s3-s5-inventory-master-data.md))*
   - [x] **E2-S5a** Backend API CRUD penuh Master Data Cabang, Bahan Baku, & Pemasok dengan proteksi tolak hapus `409` (`RULE-11`) & guard `X-Demo-Session` (Issue #6)
-  - [ ] **E2-S5b** Frontend form CRUD Master Data di `/inventory` beserta dialog peringatan konflik `409` (`RULE-11`) *(Backlog)*
+  - [x] **E2-S5b** Frontend form CRUD Master Data di `/inventory` beserta dialog peringatan konflik `409` (`RULE-11`) (Issue #35)
 - **🏁 Checkpoint Demo Epik 2:** Seluruh siklus bisnis *end-to-end* DerwiGo berjalan tahan banting—mulai kelola master cabang/bahan/pemasok, *Edit/Reject* HITL, *Pre-Flight Check*, pengiriman PO idempoten, hingga Kepala Dapur mengonfirmasi barang tiba dan semua tercatat rapi di Audit Log.
 
 ---

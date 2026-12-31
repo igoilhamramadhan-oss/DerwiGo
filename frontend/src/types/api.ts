@@ -374,3 +374,33 @@ export interface AuditLogResponse {
   metadata_json: Record<string, unknown> | null;
   created_at: string;
 }
+
+export interface MessageResponse {
+  message: string;
+}
+
+export interface BranchCreate {
+  code: string;
+  name: string;
+  location: string;
+  transfer_cost_base_idr: number;
+}
+
+export interface IngredientCreate {
+  sku: string;
+  name: string;
+  unit: string;
+  default_shelf_life_hours: number;
+  safety_stock_qty: number;
+  unit_cost_idr: number;
+}
+
+export interface SupplierCreate {
+  name: string;
+  tier: SupplierTier;
+  ingredient_id?: string | null;
+  unit_price_idr: number;
+  price_multiplier: number;
+  moq_qty: number;
+  lead_time_hours: number;
+}

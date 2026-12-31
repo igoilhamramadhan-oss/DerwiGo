@@ -1,5 +1,6 @@
 # FORGE: Lindungi kredensial lokal MCP (PAT, DB password, API key) dari commit Git
 .agents/mcp_config.json
+local_prompt/
 
 # Environment secrets (repo wajib publik)
 .env
@@ -18,6 +19,3 @@ __pycache__/
 # Node / Frontend (persiapan E1-S1b)
 node_modules/
 dist/
-
-# Panduan lokal pribadi (tidak ikut dipush)
-panduan_anggota_2/

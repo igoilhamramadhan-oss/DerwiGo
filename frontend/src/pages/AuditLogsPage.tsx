@@ -1,16 +1,57 @@
-import { useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 
-import { useDemoSession } from '../context/DemoSessionContext';
+import {
+  AUDIT_ACTOR_ROLE_OPTIONS,
+  AUDIT_EVENT_TYPE_OPTIONS,
+  AuditLogTable,
+} from '../components/audit/AuditLogTable';
+import { fetchAuditLogs } from '../lib/api';
+import type { AuditActorRole, AuditLogResponse } from '../types/api';
 
 export function AuditLogsPage() {
-  const { demoStatus, sessionToken } = useDemoSession();
-  const [refreshMessage, setRefreshMessage] = useState<string | null>(null);
+  const [logs, setLogs] = useState<AuditLogResponse[]>([]);
+  const [actorRoleFilter, setActorRoleFilter] = useState<AuditActorRole | ''>('');
+  const [eventTypeFilter, setEventTypeFilter] = useState<string>('');
+  const [isLoading, setIsLoading] = useState<boolean>(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
 
-  const handleRefreshPlaceholder = () => {
-    setRefreshMessage(
-      'Sesi demo aktif terverifikasi. Tabel log kronologis permanen (Approve, MANUAL_OVERRIDE, Reject, Idempotency Key) hadir pada E2-S4.',
-    );
-  };
+  const requestSeqRef = useRef(0);
+  const isMountedRef = useRef(true);
+
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+    };
+  }, []);
+
+  const loadAuditLogs = useCallback(async () => {
+    const reqId = ++requestSeqRef.current;
+    setIsLoading(true);
+    setLoadError(null);
+
+    const res = await fetchAuditLogs({
+      actorRole: actorRoleFilter || null,
+      eventType: eventTypeFilter || null,
+    });
+
+    if (!isMountedRef.current || reqId !== requestSeqRef.current) {
+      return;
+    }
+
+    if (!res.ok) {
+      setLoadError(res.message);
+      setIsLoading(false);
+      return;
+    }
+
+    setLogs(res.data);
+    setIsLoading(false);
+  }, [actorRoleFilter, eventTypeFilter]);
+
+  useEffect(() => {
+    void loadAuditLogs();
+  }, [loadAuditLogs]);
 
   return (
     <div className="space-y-6">
@@ -30,49 +71,79 @@ export function AuditLogsPage() {
 
         <button
           type="button"
-          onClick={handleRefreshPlaceholder}
-          disabled={!demoStatus.session_active}
+          onClick={() => void loadAuditLogs()}
+          disabled={isLoading}
           className="ledger-focus-ring inline-flex min-h-11 cursor-pointer items-center justify-center rounded-md border border-border-strong bg-bg-card px-4 text-sm font-semibold text-text-primary transition-colors hover:bg-bg-subtle disabled:cursor-not-allowed disabled:bg-bg-inset disabled:text-text-muted lg:min-h-10"
         >
           Segarkan Jejak Audit
         </button>
       </div>
 
-      {refreshMessage && (
-        <div className="ledger-panel border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-700">
-          {refreshMessage}
+      <section className="ledger-panel grid grid-cols-1 gap-4 border border-border-subtle bg-bg-card p-4 sm:grid-cols-2">
+        <div className="space-y-1">
+          <label htmlFor="audit-actor-filter" className="block text-xs font-semibold text-text-secondary">
+            Peran Aktor
+          </label>
+          <select
+            id="audit-actor-filter"
+            aria-label="Filter Peran Aktor"
+            value={actorRoleFilter}
+            onChange={(e) => setActorRoleFilter(e.target.value as AuditActorRole | '')}
+            className="ledger-focus-ring h-11 w-full rounded-md border border-border-strong bg-bg-subtle px-3 text-sm font-medium text-text-primary lg:h-10"
+          >
+            <option value="">Semua Peran</option>
+            {AUDIT_ACTOR_ROLE_OPTIONS.map((opt) => (
+              <option key={opt.value} value={opt.value}>
+                {opt.label}
+              </option>
+            ))}
+          </select>
         </div>
-      )}
 
-      <section className="ledger-card border border-border-subtle bg-bg-card p-6">
-        <h2
-          className="text-lg font-bold text-text-primary"
-          style={{ fontFamily: 'var(--font-display)' }}
-        >
-          Status Pencatatan Sesi
-        </h2>
-        <dl className="mt-3 divide-y divide-border-subtle text-sm">
-          <div className="flex flex-wrap items-center justify-between gap-2 py-2.5">
-            <dt className="text-text-secondary">Mode Akses</dt>
-            <dd className="font-semibold text-text-primary">
-              {demoStatus.session_active ? 'Sesi Demo Aktif' : 'Read-Only Preview'}
-            </dd>
-          </div>
-          <div className="flex flex-wrap items-center justify-between gap-2 py-2.5">
-            <dt className="text-text-secondary">Token Sesi</dt>
-            <dd className="font-mono text-xs text-text-primary">
-              {sessionToken ?? 'Belum diaktifkan'}
-            </dd>
-          </div>
-          <div className="flex flex-wrap items-center justify-between gap-2 py-2.5">
-            <dt className="text-text-secondary">Jatah Run Sesi / Harian</dt>
-            <dd className="ledger-tabular font-mono text-xs font-semibold text-text-primary">
-              {demoStatus.session_runs_used}/{demoStatus.session_runs_limit} sesi ·{' '}
-              {demoStatus.daily_runs_used}/{demoStatus.daily_runs_limit} harian
-            </dd>
-          </div>
-        </dl>
+        <div className="space-y-1">
+          <label htmlFor="audit-event-filter" className="block text-xs font-semibold text-text-secondary">
+            Jenis Peristiwa
+          </label>
+          <select
+            id="audit-event-filter"
+            aria-label="Filter Jenis Peristiwa"
+            value={eventTypeFilter}
+            onChange={(e) => setEventTypeFilter(e.target.value)}
+            className="ledger-focus-ring h-11 w-full rounded-md border border-border-strong bg-bg-subtle px-3 text-sm font-medium text-text-primary lg:h-10"
+          >
+            <option value="">Semua Peristiwa</option>
+            {AUDIT_EVENT_TYPE_OPTIONS.map((opt) => (
+              <option key={opt.value} value={opt.value}>
+                {opt.label}
+              </option>
+            ))}
+          </select>
+        </div>
       </section>
+
+      {loadError ? (
+        <div
+          role="alert"
+          className="ledger-panel flex flex-wrap items-center justify-between gap-3 border border-danger-200 bg-danger-50 p-4 text-sm text-danger-700"
+        >
+          <span>{loadError}</span>
+          <button
+            type="button"
+            disabled={isLoading}
+            onClick={() => void loadAuditLogs()}
+            className="ledger-focus-ring inline-flex min-h-11 cursor-pointer items-center justify-center rounded-md border border-danger-700 bg-bg-card px-4 text-sm font-semibold text-danger-700 hover:bg-danger-50 disabled:cursor-not-allowed disabled:opacity-60 lg:min-h-10"
+          >
+            Coba Lagi
+          </button>
+        </div>
+      ) : isLoading ? (
+        <div className="space-y-3" aria-busy="true" aria-label="Memuat jejak audit">
+          <div className="h-24 animate-pulse rounded-md bg-bg-inset" />
+          <div className="h-24 animate-pulse rounded-md bg-bg-inset" />
+        </div>
+      ) : (
+        <AuditLogTable logs={logs} />
+      )}
     </div>
   );
 }

@@ -107,6 +107,14 @@ function createApiFetchMock(options?: {
       return Promise.resolve(jsonResponse([]));
     }
 
+    if (
+      url.includes('/api/logistics/transfers') ||
+      url.includes('/api/logistics/purchase-orders') ||
+      url.includes('/api/audit-logs')
+    ) {
+      return Promise.resolve(jsonResponse([]));
+    }
+
     return Promise.resolve(jsonResponse({}, 404));
   });
 }

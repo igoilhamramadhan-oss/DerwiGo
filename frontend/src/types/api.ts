@@ -247,3 +247,80 @@ export interface DemoResetResponse {
   reset_at: string;
   counts: ResetCounts;
 }
+
+export type TransferTicketStatus = 'IN_TRANSIT' | 'RECEIVED';
+
+export type AuditActorRole = 'MANAGER' | 'KITCHEN_HEAD' | 'AI_AGENT' | 'SYSTEM';
+
+export interface InventoryBatchResponse {
+  batch_id: string;
+  branch_id: string;
+  ingredient_id: string;
+  qty: number;
+  unit?: string;
+  expires_at: string;
+  hours_to_expiry?: number | null;
+  expiry_badge?: StockHealthBadge | null;
+  received_at?: string | null;
+  source_type?: string | null;
+}
+
+export interface TransferTicketResponse {
+  ticket_id: string;
+  source_branch_id: string;
+  source_branch_name: string;
+  target_branch_id: string;
+  target_branch_name: string;
+  locked_batch_id: string;
+  ingredient_id: string;
+  ingredient_name: string;
+  ingredient_unit: string;
+  qty: number;
+  status: TransferTicketStatus;
+  expires_at: string | null;
+  hours_to_expiry: number | null;
+  expiry_badge: StockHealthBadge | null;
+  created_at: string;
+  received_at: string | null;
+}
+
+export interface TransferConfirmRequest {
+  branch_id?: string | null;
+}
+
+export interface TransferConfirmResponse {
+  ticket: TransferTicketResponse;
+  created_batch: InventoryBatchResponse;
+  audit_log_id: string;
+  message: string;
+}
+
+export interface PurchaseOrderListItem {
+  po_id: string;
+  supplier_id: string;
+  supplier_name: string;
+  target_branch_id: string;
+  target_branch_name: string;
+  ingredient_id: string;
+  ingredient_name: string;
+  ingredient_unit: string;
+  qty: number;
+  total_cost_idr: number;
+  idempotency_key: string;
+  duplicate_prevented: boolean;
+  status: string;
+  created_at: string;
+}
+
+export interface AuditLogResponse {
+  id: string;
+  event_type: string;
+  actor_role: AuditActorRole;
+  summary: string;
+  snapshot_timestamp: string | null;
+  idempotency_key: string | null;
+  manual_override: boolean;
+  reject_reason: string | null;
+  metadata_json: Record<string, unknown> | null;
+  created_at: string;
+}

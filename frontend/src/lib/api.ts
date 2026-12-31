@@ -3,6 +3,8 @@ import type {
   AgentRunStatusResponse,
   AgentTraceEvent,
   ApiResult,
+  AuditActorRole,
+  AuditLogResponse,
   BranchSummary,
   DemoActivateResponse,
   DemoResetResponse,
@@ -19,7 +21,12 @@ import type {
   OverrideConfirmationDetail,
   OverrideRiskReason,
   PreflightStaleDetail,
+  PurchaseOrderListItem,
   SupplierResponse,
+  TransferConfirmRequest,
+  TransferConfirmResponse,
+  TransferTicketResponse,
+  TransferTicketStatus,
   WhatIfRequest,
 } from '../types/api';
 
@@ -755,4 +762,187 @@ export function openAgentRunStream(
   };
 
   return closeStream;
+}
+
+function handleNetworkError(
+  err: unknown,
+  fallbackMessage: string,
+): { ok: false; code: string; status: number; message: string } {
+  if (err instanceof DOMException && err.name === 'AbortError') {
+    return {
+      ok: false,
+      code: 'REQUEST_TIMEOUT',
+      status: 0,
+      message: 'Waktu tunggu koneksi ke server habis. Silakan coba lagi.',
+    };
+  }
+  return {
+    ok: false,
+    code: 'NETWORK_ERROR',
+    status: 0,
+    message: err instanceof Error && err.message ? `${fallbackMessage} (${err.message})` : fallbackMessage,
+  };
+}
+
+export async function fetchLogisticsTransfers(
+  params?: {
+    targetBranchId?: string | null;
+    status?: TransferTicketStatus | null;
+  },
+  baseUrl: string = getApiBaseUrl(),
+): Promise<ApiResult<TransferTicketResponse[]>> {
+  const searchParams = new URLSearchParams();
+  if (params?.targetBranchId) {
+    searchParams.set('target_branch_id', params.targetBranchId);
+  }
+  if (params?.status) {
+    searchParams.set('status', params.status);
+  }
+  const query = searchParams.toString();
+  const suffix = query.length > 0 ? `?${query}` : '';
+
+  try {
+    const response = await requestWithTimeout(
+      `${getApiBaseUrl(baseUrl)}/api/logistics/transfers${suffix}`,
+      {
+        method: 'GET',
+        headers: { Accept: 'application/json' },
+      },
+      HEALTH_TIMEOUT_MS,
+    );
+
+    if (!response.ok) {
+      return parseErrorResult(response, 'Daftar tiket transfer internal gagal dimuat dari server.');
+    }
+
+    const payload = (await response.json()) as unknown;
+    if (!Array.isArray(payload)) {
+      return {
+        ok: false,
+        code: 'INVALID_RESPONSE',
+        status: response.status,
+        message: 'Format daftar tiket transfer dari server tidak valid.',
+      };
+    }
+
+    return { ok: true, data: payload as TransferTicketResponse[] };
+  } catch (err) {
+    return handleNetworkError(err, 'Daftar tiket transfer internal gagal dimuat.');
+  }
+}
+
+export async function fetchLogisticsPurchaseOrders(
+  targetBranchId?: string | null,
+  baseUrl: string = getApiBaseUrl(),
+): Promise<ApiResult<PurchaseOrderListItem[]>> {
+  const query = targetBranchId ? `?target_branch_id=${encodeURIComponent(targetBranchId)}` : '';
+
+  try {
+    const response = await requestWithTimeout(
+      `${getApiBaseUrl(baseUrl)}/api/logistics/purchase-orders${query}`,
+      {
+        method: 'GET',
+        headers: { Accept: 'application/json' },
+      },
+      HEALTH_TIMEOUT_MS,
+    );
+
+    if (!response.ok) {
+      return parseErrorResult(response, 'Daftar Purchase Order gagal dimuat dari server.');
+    }
+
+    const payload = (await response.json()) as unknown;
+    if (!Array.isArray(payload)) {
+      return {
+        ok: false,
+        code: 'INVALID_RESPONSE',
+        status: response.status,
+        message: 'Format daftar Purchase Order dari server tidak valid.',
+      };
+    }
+
+    return { ok: true, data: payload as PurchaseOrderListItem[] };
+  } catch (err) {
+    return handleNetworkError(err, 'Daftar Purchase Order gagal dimuat.');
+  }
+}
+
+export async function confirmLogisticsTransfer(
+  ticketId: string,
+  branchId: string | null,
+  sessionToken: string | null,
+  baseUrl: string = getApiBaseUrl(),
+): Promise<ApiResult<TransferConfirmResponse>> {
+  try {
+    const bodyPayload: TransferConfirmRequest = branchId ? { branch_id: branchId } : {};
+    const response = await requestWithTimeout(
+      `${getApiBaseUrl(baseUrl)}/api/logistics/transfers/${encodeURIComponent(ticketId)}/confirm`,
+      {
+        method: 'POST',
+        headers: buildAuthHeaders(sessionToken, true),
+        body: JSON.stringify(bodyPayload),
+      },
+      HEALTH_TIMEOUT_MS,
+    );
+
+    if (!response.ok) {
+      return parseErrorResult(response, 'Konfirmasi penerimaan barang transfer gagal diproses.');
+    }
+
+    const payload = (await response.json()) as TransferConfirmResponse;
+    return { ok: true, data: payload };
+  } catch (err) {
+    return handleNetworkError(err, 'Konfirmasi penerimaan barang transfer gagal dikirim.');
+  }
+}
+
+export async function fetchAuditLogs(
+  params?: {
+    actorRole?: AuditActorRole | null;
+    eventType?: string | null;
+    limit?: number;
+  },
+  baseUrl: string = getApiBaseUrl(),
+): Promise<ApiResult<AuditLogResponse[]>> {
+  const searchParams = new URLSearchParams();
+  if (params?.actorRole) {
+    searchParams.set('actor_role', params.actorRole);
+  }
+  if (params?.eventType) {
+    searchParams.set('event_type', params.eventType);
+  }
+  if (typeof params?.limit === 'number' && params.limit > 0) {
+    searchParams.set('limit', String(params.limit));
+  }
+  const query = searchParams.toString();
+  const suffix = query.length > 0 ? `?${query}` : '';
+
+  try {
+    const response = await requestWithTimeout(
+      `${getApiBaseUrl(baseUrl)}/api/audit-logs${suffix}`,
+      {
+        method: 'GET',
+        headers: { Accept: 'application/json' },
+      },
+      HEALTH_TIMEOUT_MS,
+    );
+
+    if (!response.ok) {
+      return parseErrorResult(response, 'Jejak audit gagal dimuat dari server.');
+    }
+
+    const payload = (await response.json()) as unknown;
+    if (!Array.isArray(payload)) {
+      return {
+        ok: false,
+        code: 'INVALID_RESPONSE',
+        status: response.status,
+        message: 'Format jejak audit dari server tidak valid.',
+      };
+    }
+
+    return { ok: true, data: payload as AuditLogResponse[] };
+  } catch (err) {
+    return handleNetworkError(err, 'Jejak audit gagal dimuat.');
+  }
 }

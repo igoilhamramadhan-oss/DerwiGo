@@ -1,6 +1,11 @@
 import { vi } from 'vitest';
 
-import type { AgentTraceEvent, BranchSummary, HitlDraftResponse } from '../../types/api';
+import type {
+  AgentTraceEvent,
+  BranchSummary,
+  DemoStatusResponse,
+  HitlDraftResponse,
+} from '../../types/api';
 
 export interface MockSupplierItem {
   id: string;
@@ -230,6 +235,8 @@ export interface CommandMockState {
   hitlQueue: HitlDraftResponse[];
   suppliers: MockSupplierItem[];
   sessionActive: boolean;
+  demoStatus?: Partial<DemoStatusResponse>;
+  demoStatusResponse?: (token: string | null) => Response;
   hitlQueueErrorStatus?: number;
   suppliersResponse?: (ingredientId: string | null) => Response;
   whatIfResponse?: () => Response;
@@ -242,6 +249,7 @@ export interface CommandMockState {
   resetResponse?: () => Response;
   calls: {
     branches: number;
+    demoStatus: number;
     hitlQueue: number;
     suppliers: Array<{ ingredientId: string | null }>;
     whatIf: Array<{ body: unknown; token: string | null }>;
@@ -263,6 +271,7 @@ export function createCommandFetchMock(initial?: Partial<CommandMockState>) {
     sessionActive: false,
     calls: {
       branches: 0,
+      demoStatus: 0,
       hitlQueue: 0,
       suppliers: [],
       whatIf: [],
@@ -323,6 +332,10 @@ export function createCommandFetchMock(initial?: Partial<CommandMockState>) {
     }
 
     if (url.endsWith('/api/demo/status')) {
+      state.calls.demoStatus += 1;
+      if (state.demoStatusResponse) {
+        return Promise.resolve(state.demoStatusResponse(token));
+      }
       return Promise.resolve(
         jsonResponse({
           session_active: state.sessionActive,
@@ -332,6 +345,7 @@ export function createCommandFetchMock(initial?: Partial<CommandMockState>) {
           daily_runs_limit: 40,
           cooldown_remaining_seconds: 0,
           replay_mode: false,
+          ...(state.demoStatus ?? {}),
         }),
       );
     }

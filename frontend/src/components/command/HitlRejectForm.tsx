@@ -1,5 +1,6 @@
 import { useState, type FormEvent } from 'react';
 
+import { formatCooldownWaitLabel } from '../../lib/quota';
 import type { HitlDraftResponse, HitlRejectRequest } from '../../types/api';
 
 interface HitlRejectFormProps {
@@ -7,6 +8,8 @@ interface HitlRejectFormProps {
   canMutate: boolean;
   isBusy: boolean;
   isSubmitting: boolean;
+  cooldownRemainingSeconds?: number;
+  cooldownNotice?: string | null;
   serverError: string | null;
   initialClosePermanently: boolean;
   onSubmitReject: (payload: HitlRejectRequest) => Promise<void>;
@@ -22,12 +25,15 @@ export function HitlRejectForm({
   canMutate,
   isBusy,
   isSubmitting,
+  cooldownRemainingSeconds = 0,
+  cooldownNotice = null,
   serverError,
   initialClosePermanently,
   onSubmitReject,
   onCancel,
 }: HitlRejectFormProps) {
   const isReplanLimitReached = draft.reject_count >= MAX_AGENT_REPLAN_REJECTS;
+  const isRejectCooldownLocked = !isReplanLimitReached && cooldownRemainingSeconds > 0;
 
   const [rejectReason, setRejectReason] = useState('');
   const [avoidSupplier, setAvoidSupplier] = useState(false);
@@ -40,7 +46,7 @@ export function HitlRejectForm({
 
   const handleSubmit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    if (!canMutate || isBusy) {
+    if (!canMutate || isBusy || isRejectCooldownLocked) {
       return;
     }
 
@@ -72,11 +78,13 @@ export function HitlRejectForm({
 
   const submitLabel = isSubmitting
     ? 'Mengirim penolakan...'
-    : !isReplanLimitReached
-      ? 'Kirim Penolakan & Hitung Ulang'
-      : closePermanently
-        ? 'Tutup Draf Permanen'
-        : 'Lanjut ke Penyesuaian Manual';
+    : isRejectCooldownLocked
+      ? `${formatCooldownWaitLabel(cooldownRemainingSeconds)} untuk Kirim Penolakan`
+      : !isReplanLimitReached
+        ? 'Kirim Penolakan & Hitung Ulang'
+        : closePermanently
+          ? 'Tutup Draf Permanen'
+          : 'Lanjut ke Penyesuaian Manual';
 
   const activeError = validationError ?? serverError;
 
@@ -97,6 +105,15 @@ export function HitlRejectForm({
           {opportunityLabel}
         </span>
       </div>
+
+      {cooldownNotice && (
+        <div
+          role="status"
+          className="rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-xs font-medium text-amber-700"
+        >
+          {cooldownNotice}
+        </div>
+      )}
 
       {activeError && (
         <div
@@ -236,8 +253,8 @@ export function HitlRejectForm({
       <div className="flex flex-wrap items-center gap-2 pt-1">
         <button
           type="submit"
-          disabled={!canMutate || isBusy}
-          className="ledger-focus-ring inline-flex min-h-11 flex-1 items-center justify-center rounded-md bg-danger-600 px-4 text-sm font-semibold text-white transition-colors hover:bg-danger-700 disabled:opacity-55"
+          disabled={!canMutate || isBusy || isRejectCooldownLocked}
+          className="ledger-tabular ledger-focus-ring inline-flex min-h-11 flex-1 items-center justify-center rounded-md bg-danger-600 px-4 text-sm font-semibold text-white transition-colors hover:bg-danger-700 disabled:opacity-55"
         >
           {submitLabel}
         </button>

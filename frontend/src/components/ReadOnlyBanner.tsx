@@ -3,6 +3,7 @@ import { useDemoSession } from '../context/DemoSessionContext';
 export function ReadOnlyBanner() {
   const {
     demoStatus,
+    isStatusLoading,
     isActivating,
     activationError,
     role,
@@ -33,6 +34,11 @@ export function ReadOnlyBanner() {
             >
               {isActive ? 'SESI DEMO AKTIF' : 'READ-ONLY PREVIEW'}
             </span>
+            {demoStatus.replay_mode && (
+              <span className="badge-replay inline-flex items-center rounded-sm border px-2 py-0.5 font-mono text-xs font-semibold">
+                REPLAY_MODE
+              </span>
+            )}
             <p className="text-sm font-medium text-text-primary">
               {isActive
                 ? `Berjalan sebagai ${activeRoleLabel}`
@@ -47,8 +53,11 @@ export function ReadOnlyBanner() {
             </code>
             <span className="mx-2 text-border-strong">|</span>
             <span className="ledger-tabular">
-              Batas sesi: {demoStatus.session_runs_limit} run (kuota harian global:{' '}
-              {demoStatus.daily_runs_limit} run)
+              {isStatusLoading
+                ? 'Memuat kuota harian...'
+                : isActive
+                  ? `Sesi ${demoStatus.session_runs_used}/${demoStatus.session_runs_limit} | Harian ${demoStatus.daily_runs_used}/${demoStatus.daily_runs_limit} WIB`
+                  : `Batas sesi: ${demoStatus.session_runs_limit} run | Harian ${demoStatus.daily_runs_used}/${demoStatus.daily_runs_limit} WIB`}
             </span>
           </p>
 

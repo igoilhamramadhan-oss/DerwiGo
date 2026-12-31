@@ -44,6 +44,22 @@ describe('DerwiGo App shell health states', () => {
         if (String(input).endsWith('/api/branches')) {
           return Promise.resolve(mockJsonResponse([], 200));
         }
+        if (String(input).endsWith('/api/demo/status')) {
+          return Promise.resolve(
+            mockJsonResponse(
+              {
+                session_active: false,
+                session_runs_used: 0,
+                session_runs_limit: 5,
+                daily_runs_used: 0,
+                daily_runs_limit: 40,
+                cooldown_remaining_seconds: 0,
+                replay_mode: false,
+              },
+              200,
+            ),
+          );
+        }
         if (String(input).includes('/api/hitl/queue')) {
           return Promise.resolve(mockJsonResponse([], 200));
         }
@@ -71,6 +87,22 @@ describe('DerwiGo App shell health states', () => {
       'fetch',
       vi.fn((input: RequestInfo | URL) => {
         const url = String(input);
+        if (url.endsWith('/api/demo/status')) {
+          return Promise.resolve(
+            mockJsonResponse(
+              {
+                session_active: false,
+                session_runs_used: 0,
+                session_runs_limit: 5,
+                daily_runs_used: 0,
+                daily_runs_limit: 40,
+                cooldown_remaining_seconds: 0,
+                replay_mode: false,
+              },
+              200,
+            ),
+          );
+        }
         if (url.endsWith('/api/branches') || url.includes('/api/hitl/queue')) {
           return Promise.resolve(mockJsonResponse([], 200));
         }
@@ -95,6 +127,22 @@ describe('DerwiGo App shell health states', () => {
       'fetch',
       vi.fn((input: RequestInfo | URL) => {
         const url = String(input);
+        if (url.endsWith('/api/demo/status')) {
+          return Promise.resolve(
+            mockJsonResponse(
+              {
+                session_active: false,
+                session_runs_used: 0,
+                session_runs_limit: 5,
+                daily_runs_used: 0,
+                daily_runs_limit: 40,
+                cooldown_remaining_seconds: 0,
+                replay_mode: false,
+              },
+              200,
+            ),
+          );
+        }
         if (url.endsWith('/api/branches') || url.includes('/api/hitl/queue')) {
           return Promise.resolve(mockJsonResponse([], 200));
         }
@@ -119,6 +167,22 @@ describe('DerwiGo App shell health states', () => {
     const user = userEvent.setup();
     let healthCalls = 0;
     const fetchMock = vi.fn((input: RequestInfo | URL) => {
+      if (String(input).endsWith('/api/demo/status')) {
+        return Promise.resolve(
+          mockJsonResponse(
+            {
+              session_active: false,
+              session_runs_used: 0,
+              session_runs_limit: 5,
+              daily_runs_used: 0,
+              daily_runs_limit: 40,
+              cooldown_remaining_seconds: 0,
+              replay_mode: false,
+            },
+            200,
+          ),
+        );
+      }
       if (String(input).endsWith('/api/branches') || String(input).includes('/api/hitl/queue')) {
         return Promise.resolve(mockJsonResponse([], 200));
       }

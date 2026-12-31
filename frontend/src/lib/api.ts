@@ -19,6 +19,7 @@ import type {
   OverrideConfirmationDetail,
   OverrideRiskReason,
   PreflightStaleDetail,
+  ReplayReason,
   SupplierResponse,
   WhatIfRequest,
 } from '../types/api';
@@ -168,6 +169,75 @@ export async function activateDemoSession(
   }
 }
 
+const VALID_REPLAY_REASONS: ReadonlySet<string> = new Set([
+  'SESSION_LIMIT_REACHED',
+  'DAILY_LIMIT_REACHED',
+  'API_KEY_UNAVAILABLE',
+]);
+
+function isFiniteNonNegativeNumber(value: unknown): value is number {
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0;
+}
+
+export function normalizeDemoStatus(payload: unknown): DemoStatusResponse | null {
+  if (!isPlainRecord(payload)) {
+    return null;
+  }
+  const {
+    session_active,
+    session_runs_used,
+    session_runs_limit,
+    daily_runs_used,
+    daily_runs_limit,
+    cooldown_remaining_seconds,
+    replay_mode,
+    replay_reason,
+  } = payload;
+
+  if (
+    typeof session_active !== 'boolean' ||
+    typeof replay_mode !== 'boolean' ||
+    !isFiniteNonNegativeNumber(session_runs_used) ||
+    !isFiniteNonNegativeNumber(session_runs_limit) ||
+    !isFiniteNonNegativeNumber(daily_runs_used) ||
+    !isFiniteNonNegativeNumber(daily_runs_limit) ||
+    !isFiniteNonNegativeNumber(cooldown_remaining_seconds)
+  ) {
+    return null;
+  }
+
+  const normalizedReason: ReplayReason | null =
+    typeof replay_reason === 'string' && VALID_REPLAY_REASONS.has(replay_reason)
+      ? (replay_reason as ReplayReason)
+      : null;
+
+  return {
+    session_active,
+    session_runs_used,
+    session_runs_limit,
+    daily_runs_used,
+    daily_runs_limit,
+    cooldown_remaining_seconds: Math.max(0, Math.ceil(cooldown_remaining_seconds)),
+    replay_mode,
+    replay_reason: normalizedReason,
+  };
+}
+
+export function extractCooldownRetrySeconds(
+  detail: Record<string, unknown> | null | undefined,
+  fallbackSeconds: number = 10,
+): number {
+  if (
+    isPlainRecord(detail) &&
+    typeof detail.retry_after_seconds === 'number' &&
+    Number.isFinite(detail.retry_after_seconds) &&
+    detail.retry_after_seconds > 0
+  ) {
+    return Math.max(1, Math.ceil(detail.retry_after_seconds));
+  }
+  return fallbackSeconds;
+}
+
 export async function fetchDemoStatus(
   sessionToken: string | null,
   baseUrl: string = getApiBaseUrl(),
@@ -187,7 +257,8 @@ export async function fetchDemoStatus(
       return null;
     }
 
-    return (await response.json()) as DemoStatusResponse;
+    const raw = (await response.json()) as unknown;
+    return normalizeDemoStatus(raw);
   } catch {
     return null;
   }

@@ -47,7 +47,7 @@ export function AppShell({ children }: { children: ReactNode }) {
 
   const quotaBadgeLabel = demoStatus.replay_mode
     ? 'REPLAY_MODE'
-    : `Kuota ${demoStatus.session_runs_used}/${demoStatus.session_runs_limit} run`;
+    : `Sesi ${demoStatus.session_runs_used}/${demoStatus.session_runs_limit}`;
 
   return (
     <div className="min-h-screen bg-bg-canvas text-text-primary">

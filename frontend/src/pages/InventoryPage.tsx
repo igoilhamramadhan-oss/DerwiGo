@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 
 import { BatchFefoTable } from '../components/inventory/BatchFefoTable';
+import { MasterDataPanel } from '../components/inventory/MasterDataPanel';
 import { PosManualPanel } from '../components/inventory/PosManualPanel';
 import { SupplierCatalogTable } from '../components/inventory/SupplierCatalogTable';
 import { useDemoSession } from '../context/DemoSessionContext';
@@ -10,15 +11,17 @@ import {
   fetchIngredients,
   fetchMockSupplierCatalog,
   fetchSalesLogs,
+  fetchSuppliers,
 } from '../lib/api';
 import type {
   IngredientResponse,
   InventoryBatchResponse,
   SalesLogItem,
   SupplierCatalogItem,
+  SupplierResponse,
 } from '../types/api';
 
-type InventoryTab = 'batches' | 'pos' | 'suppliers';
+type InventoryTab = 'batches' | 'pos' | 'suppliers' | 'master';
 
 export function InventoryPage() {
   const [searchParams, setSearchParams] = useSearchParams();
@@ -26,13 +29,13 @@ export function InventoryPage() {
 
   const [activeTab, setActiveTab] = useState<InventoryTab>('batches');
   const [selectedIngredientId, setSelectedIngredientId] = useState<string>('');
-  const [actionMessage, setActionMessage] = useState<string | null>(null);
 
   const [loading, setLoading] = useState<boolean>(true);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [batches, setBatches] = useState<InventoryBatchResponse[]>([]);
   const [salesLogs, setSalesLogs] = useState<SalesLogItem[]>([]);
   const [catalog, setCatalog] = useState<SupplierCatalogItem[]>([]);
+  const [suppliers, setSuppliers] = useState<SupplierResponse[]>([]);
   const [ingredients, setIngredients] = useState<IngredientResponse[]>([]);
 
   const selectedBranchId = searchParams.get('branch_id') ?? '';
@@ -41,7 +44,7 @@ export function InventoryPage() {
     setLoading(true);
     setErrorMessage(null);
 
-    const [batchesRes, salesRes, catalogRes, ingredientsRes] = await Promise.all([
+    const [batchesRes, salesRes, catalogRes, ingredientsRes, suppliersRes] = await Promise.all([
       fetchBatches({
         branchId: selectedBranchId || null,
         ingredientId: selectedIngredientId || null,
@@ -52,6 +55,7 @@ export function InventoryPage() {
       }),
       fetchMockSupplierCatalog(selectedIngredientId || null),
       fetchIngredients(),
+      fetchSuppliers(),
     ]);
 
     if (!batchesRes.ok) {
@@ -74,11 +78,17 @@ export function InventoryPage() {
       setLoading(false);
       return;
     }
+    if (!suppliersRes.ok) {
+      setErrorMessage(suppliersRes.message);
+      setLoading(false);
+      return;
+    }
 
     setBatches(batchesRes.data);
     setSalesLogs(salesRes.data);
     setCatalog(catalogRes.data);
     setIngredients(ingredientsRes.data);
+    setSuppliers(suppliersRes.data);
     setLoading(false);
   }, [selectedBranchId, selectedIngredientId]);
 
@@ -100,16 +110,15 @@ export function InventoryPage() {
     await Promise.all([loadInventoryData(), retryBranches()]);
   };
 
-  const handlePlaceholderAction = () => {
-    setActionMessage(
-      'Sesi demo aktif terverifikasi. Form tambah/ubah/hapus Master Data akan aktif di Fase 3 (E2-S5b).',
-    );
+  const handleOpenMasterData = () => {
+    setActiveTab('master');
   };
 
   const tabs: { key: InventoryTab; label: string }[] = [
     { key: 'batches', label: 'Batch FEFO' },
     { key: 'pos', label: 'POS Manual & Riwayat' },
     { key: 'suppliers', label: 'Katalog Pemasok' },
+    { key: 'master', label: 'Master Data' },
   ];
 
   return (
@@ -130,19 +139,13 @@ export function InventoryPage() {
 
         <button
           type="button"
-          onClick={handlePlaceholderAction}
+          onClick={handleOpenMasterData}
           disabled={!demoStatus.session_active}
           className="ledger-focus-ring inline-flex min-h-11 cursor-pointer items-center justify-center rounded-md bg-emerald-600 px-4 text-sm font-semibold text-white transition-colors hover:bg-emerald-700 disabled:cursor-not-allowed disabled:bg-bg-inset disabled:text-text-muted lg:min-h-10"
         >
           Tambah Data Master
         </button>
       </div>
-
-      {actionMessage && (
-        <div className="ledger-panel border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-700">
-          {actionMessage}
-        </div>
-      )}
 
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div role="tablist" aria-label="Menu Inventaris" className="flex flex-wrap gap-2">
@@ -256,6 +259,17 @@ export function InventoryPage() {
 
       {!loading && !errorMessage && activeTab === 'suppliers' && (
         <SupplierCatalogTable catalog={catalog} />
+      )}
+
+      {!loading && !errorMessage && activeTab === 'master' && (
+        <MasterDataPanel
+          branches={branches}
+          ingredients={ingredients}
+          suppliers={suppliers}
+          sessionActive={demoStatus.session_active}
+          sessionToken={sessionToken}
+          onMutated={handleSaleSuccess}
+        />
       )}
     </div>
   );

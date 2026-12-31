@@ -1,69 +1,56 @@
-# [TECH SPEC] [FEAT] Issue #33: Frontend `/logistics` & `/audit-logs` — Konfirmasi Transfer FEFO, Daftar PO, & Jejak Audit (E2-S4b)
-- **Target GitHub Issue:** #33
-- **Branch Terkait:** `feature/issue-33-frontend-logistics-audit`
-- **Traceability (`PRD.md`):** `[Covers: FR-02, FR-11, FR-12, RULE-02, RULE-12]`
-- **Arsip Permanen:** `docs/specs/issue-33-feat-frontend-logistics-audit.md`
+# [TECH SPEC] [FEAT] Issue #35: Frontend CRUD Master Data di `/inventory` & Dialog Konflik 409 (E2-S5b)
+- **Target GitHub Issue:** #35
+- **Branch Terkait:** `feature/issue-35-frontend-master-data-crud`
+- **Traceability (`PRD.md`):** `[Covers: FR-15, RULE-02, RULE-11]`
+- **Arsip Permanen:** `docs/specs/issue-35-feat-frontend-master-data-crud.md`
 
 ---
 
 ## 1. Tujuan & Konsensus Desain
-Mengubah halaman placeholder `/logistics` dan `/audit-logs` menjadi antarmuka *Warm Culinary Ledger* yang terhubung penuh ke Backend API `E2-S4a` (Issue #21):
-1. **`/logistics` (2 Tab Navigasi):** `Tiket Transfer FEFO` (default aktif) | `Daftar PO Pemasok`, *eager fetch* paralel (`Promise.all`).
-2. **Filter Otomatis *Role Switcher*:** Saat `role === 'KITCHEN_HEAD'`, kirim `?target_branch_id=<cabang_aktif>` ke endpoint transfer & PO, serta aktifkan tombol **Konfirmasi Barang Diterima** hanya pada tiket `IN_TRANSIT` milik cabang tersebut saat `session_active = true`.
-3. **Konfirmasi Penerimaan (`200 OK`):** Kirim `POST /api/logistics/transfers/{ticket_id}/confirm` dengan body `{"branch_id": "<cabang_aktif>"}` dan header `X-Demo-Session`. Tampilkan banner sukses berisi `created_batch.batch_id` baru, lalu *refresh* daftar transfer & kesehatan cabang (`retryBranches()`).
-4. **`/audit-logs` (Append-Only):** Tabel kronologis permanen dengan filter `actor_role` (`MANAGER` / `KITCHEN_HEAD` / `AGENT`), filter `event_type`, dan tombol **Segarkan Jejak Audit** yang selalu aktif (termasuk mode *read-only preview*). Menampilkan badge `MANUAL_OVERRIDE` dan `idempotency_key` bila tersedia.
+Menutup **Epik `E2-S3 & E2-S5`** dengan menambahkan tab ke-4 **`Master Data`** di `/inventory`:
+1. **3 Sub-Tab:** `Cabang` | `Bahan Baku` | `Pemasok`.
+2. **Form Inline Tambah / Edit:** Satu form sederhana per entitas selaras Pydantic `BranchCreate`, `IngredientCreate`, dan `SupplierCreate`.
+3. **Proteksi Hapus & Dialog Konflik `409` (`RULE-11`):** Klik **Hapus** → dialog konfirmasi → `DELETE` → bila `409 Conflict`, tampilkan dialog peringatan konflik (`role="alertdialog"`) berisi pesan alasan spesifik dari server.
+4. **Refresh Lintas Tab:** Setelah mutasi `POST`/`PUT`/`DELETE` sukses (`200`/`201`), panggil `loadInventoryData()` + `retryBranches()`.
+5. **Mode *Read-Only Preview* (`RULE-02`):** Daftar tetap tampil publik; tombol Tambah, Edit, dan Hapus `disabled` saat `session_active = false`.
 
 ---
 
 ## 🎨 Kontrak Antarmuka (Input Wajib untuk `/prototype` & Visual Contract Gate)
 1. **Field Data yang Sah Tampil:**
-   - **Tab `Tiket Transfer FEFO`:** `ticket_id`, `source_branch_name`, `target_branch_name`, `locked_batch_id`, `ingredient_name`, `qty` + `ingredient_unit`, `expires_at` / `hours_to_expiry`, `expiry_badge`, `status` (`IN_TRANSIT` | `RECEIVED`).
-   - **Tab `Daftar PO Pemasok`:** `po_id`, `supplier_name`, `target_branch_name`, `ingredient_name`, `qty` + `ingredient_unit`, `total_cost_idr`, `idempotency_key`, `duplicate_prevented`, `status`, `created_at`.
-   - **`/audit-logs`:** `created_at`, `event_type`, `actor_role`, `summary`, `manual_override` (badge `MANUAL_OVERRIDE`), `idempotency_key`, `reject_reason`.
-2. **Tombol Aksi & Handler/Endpoint Tujuan:**
-   - Tab switcher (`Tiket Transfer FEFO` | `Daftar PO Pemasok`) → state lokal `activeTab`.
-   - Tombol **Konfirmasi Barang Diterima** → `POST /api/logistics/transfers/{ticket_id}/confirm`.
-   - Select filter `actor_role` & input/select filter `event_type` → `GET /api/audit-logs?...`.
-   - Tombol **Segarkan Jejak Audit** → panggil ulang `loadAuditLogs()`.
-   - Tombol **Coba Lagi** (pada alert error) → panggil ulang fetch terkait.
-3. **5 State Wajib:**
-   - **Default:** Tabel *Warm Culinary Ledger* (`ledger-card`, `ledger-panel`, badge `badge-transit`/`badge-received`/`badge-override`).
-   - **Loading:** Indikator *"Memuat data logistik…"* / *"Memuat jejak audit…"* + skeleton krem.
-   - **Empty:** Pesan ramah saat tidak ada tiket transfer, PO, atau jejak audit untuk filter aktif.
-   - **Error:** Alert merah (`role="alert"`) + tombol **Coba Lagi** (dan alert merah ramah untuk konflik `409`).
-   - **Focus / Disabled:** Seluruh tombol, tab, select memakai `ledger-focus-ring`; tombol konfirmasi `disabled` saat *read-only preview* atau *Mode Manajer Operasional*.
-4. **Visual Scope Lock:** Tidak menyentuh `/inventory` atau menambah form CRUD Master Data (milik `E2-S5b`).
+   - **Cabang:** `code`, `name`, `location`, `transfer_cost_base_idr`.
+   - **Bahan Baku:** `sku`, `name`, `unit`, `default_shelf_life_hours`, `safety_stock_qty`, `unit_cost_idr`.
+   - **Pemasok:** `name`, `tier` (`PRIMARY`/`BACKUP`/`EMERGENCY`), `ingredient_id` (opsional), `unit_price_idr`, `price_multiplier`, `moq_qty`, `lead_time_hours`.
+2. **Tombol Aksi & Endpoint:**
+   - Header **Tambah Data Master** → pindah ke tab `Master Data`.
+   - Sub-tab `Cabang` | `Bahan Baku` | `Pemasok`.
+   - **Tambah / Simpan** → `POST /api/{branches|ingredients|suppliers}` atau `PUT /api/{...}/{id}` (`X-Demo-Session`).
+   - **Edit** → buka form terisi data baris terpilih.
+   - **Hapus** → dialog konfirmasi → `DELETE /api/{...}/{id}` (`X-Demo-Session`).
+   - **Tutup** pada dialog konflik `409` (`role="alertdialog"`).
+3. **5 State Wajib:** *Default*, *Loading*, *Empty*, *Error / 409 Conflict Dialog*, *Focus/Disabled*.
+4. **Visual Scope Lock:** Tidak mengubah skema Backend maupun halaman `/logistics` & `/audit-logs`.
 
 ---
 
 ## 2. Blast Radius & Urutan Implementasi *Bottom-Up*
 
 ### Berkas Lama yang Dimodifikasi
-1. `frontend/src/types/api.ts` — Tambah `TransferTicketStatus`, `AuditActorRole`, `TransferTicketResponse`, `TransferConfirmRequest`, `TransferConfirmResponse`, `PurchaseOrderListItem`, `AuditLogResponse`.
-2. `frontend/src/lib/api.ts` — Tambah `fetchTransferTickets`, `confirmTransferTicket`, `fetchPurchaseOrders`, `fetchAuditLogs`.
-3. `frontend/src/pages/LogisticsPage.tsx` — Integrasikan 2 tab, sinkronisasi *Role Switcher* & `?branch=...`, *eager fetch*, banner sukses `created_batch`, serta state *Loading/Empty/Error*.
-4. `frontend/src/pages/AuditLogsPage.tsx` — Integrasikan tabel kronologis, filter `actor_role` & `event_type`, tombol *Segarkan Jejak Audit* (selalu aktif), serta state *Loading/Empty/Error*.
+1. `frontend/src/types/api.ts` — Tambah `BranchCreate`, `IngredientCreate`, `SupplierCreate`, `MessageResponse`.
+2. `frontend/src/lib/api.ts` — Tambah 9 helper CRUD (`createBranch`, `updateBranch`, `deleteBranch`, `createIngredient`, `updateIngredient`, `deleteIngredient`, `createSupplier`, `updateSupplier`, `deleteSupplier`).
+3. `frontend/src/pages/InventoryPage.tsx` — Tambah tab ke-4 `Master Data`, arahkan tombol `Tambah Data Master` ke tab tersebut, serta fetch `fetchSuppliers()`.
 
 ### Berkas Baru yang Dibuat
-5. `frontend/src/components/logistics/TransferTicketsTable.tsx` — Tabel tiket transfer FEFO + tombol **Konfirmasi Barang Diterima** per baris `IN_TRANSIT`.
-6. `frontend/src/components/logistics/PurchaseOrdersTable.tsx` — Tabel daftar PO pemasok lengkap dengan `idempotency_key` & status anti-ganda.
-7. `frontend/src/__tests__/LogisticsAndAudit.test.tsx` — Uji komponen Vitest + RTL:
-   - Render 2 tab `/logistics` dengan `Tiket Transfer FEFO` aktif default & `GET` terbuka publik.
-   - Tombol konfirmasi `disabled` saat *read-only preview* maupun *Mode Manajer Operasional*.
-   - Konfirmasi `200 OK` saat *Kepala Dapur Cabang* aktif menampilkan `created_batch.batch_id` & memperbarui daftar.
-   - Error `409` menampilkan alert merah (`role="alert"`).
-   - `/audit-logs` merender baris kronologis, badge `MANUAL_OVERRIDE`, filter `actor_role`, serta tombol *Segarkan Jejak Audit* aktif saat *read-only*.
-   - State *Loading*, *Empty*, dan *Error* + tombol **Coba Lagi**.
+4. `frontend/src/components/inventory/MasterDataPanel.tsx` — 3 sub-tab (`Cabang`, `Bahan Baku`, `Pemasok`), form inline Tambah/Edit, dialog konfirmasi Hapus, dan dialog peringatan konflik `409` (`RULE-11`).
+5. `frontend/src/__tests__/MasterDataPanel.test.tsx` — Uji Vitest + RTL:
+   - Render tab `Master Data` & 3 sub-tab (`Cabang`, `Bahan Baku`, `Pemasok`).
+   - Guard *read-only preview* menonaktifkan tombol Tambah/Edit/Hapus.
+   - Create cabang `201 Created` memanggil `POST /api/branches` & menampilkan pesan sukses.
+   - Delete yang dibalas `409 Conflict` membuka dialog `role="alertdialog"` berisi alasan dari server.
 
 ---
 
-## 3. Sisi Gelap & Biaya Laten
-- Nol dependensi eksternal baru (*bundle size* delta = 0).
-- Filter cabang di `/logistics` otomatis mengikuti *Role Switcher* sehingga Manajer perlu beralih peran ke Kepala Dapur Cabang untuk mengonfirmasi barang tiba (sesuai aturan pemisahan peran `FR-02`).
-
----
-
-## 4. Verifikasi Tier 1–3
-- Static UI Lint: `python .agents/skills/project-review/scripts/finish_lint.py frontend/src/components/logistics frontend/src/pages/LogisticsPage.tsx frontend/src/pages/AuditLogsPage.tsx`
+## 3. Verifikasi Tier 1–3
+- Static UI Lint: `python .agents/skills/project-review/scripts/finish_lint.py frontend/src/components/inventory/MasterDataPanel.tsx frontend/src/pages/InventoryPage.tsx`
 - Unit & Component Tests: `npm --prefix frontend test -- --run`
 - Production Build & Typecheck: `npm --prefix frontend run build`

@@ -3,6 +3,8 @@ import type {
   AgentRunStatusResponse,
   AgentTraceEvent,
   ApiResult,
+  AuditActorRole,
+  AuditLogResponse,
   BranchSummary,
   DemoActivateResponse,
   DemoResetResponse,
@@ -21,12 +23,17 @@ import type {
   OverrideConfirmationDetail,
   OverrideRiskReason,
   PreflightStaleDetail,
+  PurchaseOrderListItem,
   ReplayReason,
   SalesLogCreate,
   SalesLogItem,
   SalesLogResponse,
   SupplierCatalogItem,
   SupplierResponse,
+  TransferConfirmRequest,
+  TransferConfirmResponse,
+  TransferTicketResponse,
+  TransferTicketStatus,
   WhatIfRequest,
 } from '../types/api';
 
@@ -973,5 +980,124 @@ export async function fetchMockSupplierCatalog(
       return { ok: false, message: 'Katalog pemasok belum merespons dalam 8 detik.' };
     }
     return { ok: false, message: 'Tidak dapat memuat katalog pemasok. Periksa koneksi backend.' };
+  }
+}
+
+export async function fetchTransferTickets(
+  filters?: { targetBranchId?: string | null; status?: TransferTicketStatus | '' },
+  baseUrl: string = getApiBaseUrl(),
+): Promise<ApiResult<TransferTicketResponse[]>> {
+  const params = new URLSearchParams();
+  if (filters?.targetBranchId) params.set('target_branch_id', filters.targetBranchId);
+  if (filters?.status) params.set('status', filters.status);
+  const query = params.toString() ? `?${params.toString()}` : '';
+
+  try {
+    const response = await requestWithTimeout(
+      `${getApiBaseUrl(baseUrl)}/api/logistics/transfers${query}`,
+      { method: 'GET', headers: { Accept: 'application/json' } },
+      HEALTH_TIMEOUT_MS,
+    );
+    if (!response.ok) {
+      return parseErrorResult(response, 'Daftar tiket transfer gagal dimuat dari server.');
+    }
+    const payload = (await response.json()) as unknown;
+    if (!Array.isArray(payload)) {
+      return { ok: false, message: 'Format daftar tiket transfer dari server tidak valid.' };
+    }
+    return { ok: true, data: payload as TransferTicketResponse[] };
+  } catch (error) {
+    if (error instanceof DOMException && error.name === 'AbortError') {
+      return { ok: false, message: 'Daftar tiket transfer belum merespons dalam 8 detik.' };
+    }
+    return { ok: false, message: 'Tidak dapat memuat tiket transfer. Periksa koneksi backend.' };
+  }
+}
+
+export async function confirmTransferTicket(
+  ticketId: string,
+  request: TransferConfirmRequest,
+  sessionToken: string | null,
+  baseUrl: string = getApiBaseUrl(),
+): Promise<ApiResult<TransferConfirmResponse>> {
+  try {
+    const response = await requestWithTimeout(
+      `${getApiBaseUrl(baseUrl)}/api/logistics/transfers/${encodeURIComponent(ticketId)}/confirm`,
+      {
+        method: 'POST',
+        headers: buildAuthHeaders(sessionToken, true),
+        body: JSON.stringify(request),
+      },
+      ACTION_TIMEOUT_MS,
+    );
+    if (!response.ok) {
+      return parseErrorResult(response, 'Konfirmasi barang diterima gagal diproses.');
+    }
+    const payload = (await response.json()) as TransferConfirmResponse;
+    return { ok: true, data: payload };
+  } catch (error) {
+    if (error instanceof DOMException && error.name === 'AbortError') {
+      return { ok: false, message: 'Konfirmasi transfer melewati batas waktu 15 detik.' };
+    }
+    return { ok: false, message: 'Koneksi terputus saat mengonfirmasi barang diterima.' };
+  }
+}
+
+export async function fetchPurchaseOrders(
+  targetBranchId?: string | null,
+  baseUrl: string = getApiBaseUrl(),
+): Promise<ApiResult<PurchaseOrderListItem[]>> {
+  const query = targetBranchId ? `?target_branch_id=${encodeURIComponent(targetBranchId)}` : '';
+  try {
+    const response = await requestWithTimeout(
+      `${getApiBaseUrl(baseUrl)}/api/logistics/purchase-orders${query}`,
+      { method: 'GET', headers: { Accept: 'application/json' } },
+      HEALTH_TIMEOUT_MS,
+    );
+    if (!response.ok) {
+      return parseErrorResult(response, 'Daftar PO pemasok gagal dimuat dari server.');
+    }
+    const payload = (await response.json()) as unknown;
+    if (!Array.isArray(payload)) {
+      return { ok: false, message: 'Format daftar PO pemasok dari server tidak valid.' };
+    }
+    return { ok: true, data: payload as PurchaseOrderListItem[] };
+  } catch (error) {
+    if (error instanceof DOMException && error.name === 'AbortError') {
+      return { ok: false, message: 'Daftar PO pemasok belum merespons dalam 8 detik.' };
+    }
+    return { ok: false, message: 'Tidak dapat memuat daftar PO pemasok. Periksa koneksi backend.' };
+  }
+}
+
+export async function fetchAuditLogs(
+  filters?: { actorRole?: AuditActorRole | ''; eventType?: string; limit?: number },
+  baseUrl: string = getApiBaseUrl(),
+): Promise<ApiResult<AuditLogResponse[]>> {
+  const params = new URLSearchParams();
+  if (filters?.actorRole) params.set('actor_role', filters.actorRole);
+  if (filters?.eventType && filters.eventType.trim()) params.set('event_type', filters.eventType.trim());
+  if (filters?.limit) params.set('limit', String(filters.limit));
+  const query = params.toString() ? `?${params.toString()}` : '';
+
+  try {
+    const response = await requestWithTimeout(
+      `${getApiBaseUrl(baseUrl)}/api/audit-logs${query}`,
+      { method: 'GET', headers: { Accept: 'application/json' } },
+      HEALTH_TIMEOUT_MS,
+    );
+    if (!response.ok) {
+      return parseErrorResult(response, 'Jejak audit gagal dimuat dari server.');
+    }
+    const payload = (await response.json()) as unknown;
+    if (!Array.isArray(payload)) {
+      return { ok: false, message: 'Format jejak audit dari server tidak valid.' };
+    }
+    return { ok: true, data: payload as AuditLogResponse[] };
+  } catch (error) {
+    if (error instanceof DOMException && error.name === 'AbortError') {
+      return { ok: false, message: 'Jejak audit belum merespons dalam 8 detik.' };
+    }
+    return { ok: false, message: 'Tidak dapat memuat jejak audit. Periksa koneksi backend.' };
   }
 }

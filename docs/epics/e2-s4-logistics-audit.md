@@ -1,7 +1,7 @@
 ---
 epic_name: "E2-S4 Logistik Dapur (/logistics) & Jejak Audit (/audit-logs)"
 created_at: "2026-12-30"
-status: "IN_PROGRESS"
+status: "COMPLETED"
 milestone: "Epik 2: Dapur Operasional, Ketahanan Eksekusi, & Logistik Cabang"
 ---
 
@@ -25,10 +25,12 @@ Agar PR tetap ramping untuk *Peer Review* (`P1`), kontrak `docs/api/openapi.json
 
 ## 3. Master Checklist Pelaksanaan
 - [x] **Fase 1 (`E2-S4a`):** Backend API Logistik Transfer FEFO (`GET /api/logistics/transfers`, `POST /api/logistics/transfers/{ticket_id}/confirm`), Daftar PO (`GET /api/logistics/purchase-orders`), & Jejak Audit (`GET /api/audit-logs`) + `pytest` & ekspor `docs/api/openapi.json` (Target Modul: `backend/app/schemas.py`, `backend/app/services/logistics_service.py`, `backend/app/routers/logistics.py`, `backend/app/routers/audit_logs.py`, `backend/app/main.py`, `backend/tests/test_logistics_and_audit_api.py`, `docs/api/openapi.json`) — Status: Selesai (Issue #21)
-- [ ] **Fase 2 (`E2-S4b`):** Frontend halaman `/logistics` (fokus otomatis *Role Switcher* Kepala Dapur Cabang + tombol *"Konfirmasi Barang Diterima"*, daftar tiket transfer & PO) dan `/audit-logs` (tabel kronologis + filter peran/event) bertema *Warm Culinary Ledger* + `Vitest` & uji visual Tier 4 (Target Modul: `frontend/src/pages/LogisticsPage.tsx`, `frontend/src/pages/AuditLogsPage.tsx`, `frontend/src/lib/api.ts`, `frontend/src/types/api.ts`, `frontend/src/__tests__/`) — Status: Backlog
+- [x] **Fase 2 (`E2-S4b`):** Frontend halaman `/logistics` (fokus otomatis *Role Switcher* Kepala Dapur Cabang + tombol *"Konfirmasi Barang Diterima"*, daftar tiket transfer & PO) dan `/audit-logs` (tabel kronologis + filter peran/event) bertema *Warm Culinary Ledger* + `Vitest` & uji visual Tier 4 (Target Modul: `frontend/src/pages/LogisticsPage.tsx`, `frontend/src/pages/AuditLogsPage.tsx`, `frontend/src/lib/api.ts`, `frontend/src/types/api.ts`, `frontend/src/__tests__/`) — Status: Selesai (Issue #33)
 
 ## 4. Log Perjalanan, Utang Teknis, & Keputusan Penting
 - **2026-12-30 (`/review` Fase 1 — Issue #21 `PASS`):** Keempat endpoint baru (`GET /api/logistics/transfers`, `POST /api/logistics/transfers/{ticket_id}/confirm`, `GET /api/logistics/purchase-orders`, `GET /api/audit-logs`) lulus Fresh Tier 1–3 (`ruff check backend` 0 error, `pytest` 5/5 baru + `77 passed, 4 skipped` lintas 9 suite, `compileall` Exit Code 0, `docs/api/openapi.json` sinkron `28 paths, 35 operasi, 36 schemas`) dan lulus Audit CS50 3-Sumbu dengan `0` temuan `[must-fix]`. Baris induk `E2-S4` di `ROADMAP.md` dipertahankan `- [ ]` (*Anti-Premature Parent Check*) hingga Fase 2 (`E2-S4b`) selesai.
+- **2026-12-31 (`/feature-spec` Fase 2 — Issue #33):** Mengunci spesifikasi UI `E2-S4b`: `/logistics` memakai 2 tab (`Tiket Transfer FEFO` | `Daftar PO Pemasok`) dengan sinkronisasi *Role Switcher* Kepala Dapur & `?branch=...` dan banner `created_batch.batch_id`; `/audit-logs` memakai tabel kronologis *append-only* + filter `actor_role` & `event_type` + badge `MANUAL_OVERRIDE`.
+- **2026-12-31 (`/review` Fase 2 — Issue #33 `PASS`):** Frontend `/logistics` (`TransferTicketsTable`, `PurchaseOrdersTable`) & `/audit-logs` lulus penuh (`finish_lint.py` CLEAN 0/0/0, `Vitest` 8/8 files & 49/49 tests passed, `tsc && vite build` Exit Code 0). Seluruh fase `E2-S4` tuntas (`status: COMPLETED`).
 - **Catatan Handoff Antar-Fase (`E2-S4a` → `E2-S4b`):**
   - *Sinkronisasi Kontrak FE (`E2-S4b`):* Gunakan `docs/api/openapi.json` terbaru (`28 paths, 35 operasi, 36 schemas`) sebagai sumber tipe TypeScript untuk `TransferTicketResponse`, `TransferConfirmRequest`, `TransferConfirmResponse`, `PurchaseOrderListItem`, dan `AuditLogResponse`.
   - *Perilaku Role Switcher & Guard UI (`E2-S4b`):* Pada `/logistics`, saat *Role Switcher* aktif sebagai **Kepala Dapur Cabang** (`CBG-A`/`CBG-B`/`CBG-C`), kirim `?target_branch_id=<cabang_aktif>` dan kirim `{"branch_id": "<cabang_aktif>"}` ke `POST /api/logistics/transfers/{ticket_id}/confirm`; nonaktifkan tombol konfirmasi di mode *read-only preview* atau mode Manajer Operasional.

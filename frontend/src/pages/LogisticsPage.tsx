@@ -1,13 +1,31 @@
-import { useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 
+import { PurchaseOrdersTable } from '../components/logistics/PurchaseOrdersTable';
+import { TransferTicketsTable } from '../components/logistics/TransferTicketsTable';
 import { useDemoSession } from '../context/DemoSessionContext';
+import {
+  confirmTransferTicket,
+  fetchPurchaseOrders,
+  fetchTransferTickets,
+} from '../lib/api';
+import type { PurchaseOrderListItem, TransferTicketResponse } from '../types/api';
+
+type LogisticsTab = 'transfers' | 'purchase-orders';
 
 export function LogisticsPage() {
   const [searchParams] = useSearchParams();
-  const { demoStatus, role, selectedBranch, branchesState, branches, retryBranches } =
+  const { demoStatus, sessionToken, role, selectedBranch, branches, branchesState, retryBranches } =
     useDemoSession();
-  const [confirmMessage, setConfirmMessage] = useState<string | null>(null);
+
+  const [activeTab, setActiveTab] = useState<LogisticsTab>('transfers');
+  const [loading, setLoading] = useState<boolean>(true);
+  const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [confirmError, setConfirmError] = useState<string | null>(null);
+  const [confirmSuccess, setConfirmSuccess] = useState<string | null>(null);
+  const [confirmingTicketId, setConfirmingTicketId] = useState<string | null>(null);
+  const [transfers, setTransfers] = useState<TransferTicketResponse[]>([]);
+  const [orders, setOrders] = useState<PurchaseOrderListItem[]>([]);
 
   const queryBranchId = searchParams.get('branch');
   const queryMatchedBranch =
@@ -16,18 +34,69 @@ export function LogisticsPage() {
       : null;
 
   const hasInvalidQueryBranch =
-    Boolean(queryBranchId) && branchesState.status === 'ready' && branches.length > 0 && !queryMatchedBranch;
+    Boolean(queryBranchId) &&
+    branchesState.status === 'ready' &&
+    branches.length > 0 &&
+    !queryMatchedBranch;
 
   const focusedBranch =
     queryMatchedBranch ?? selectedBranch ?? (branches.length > 0 ? branches[0] : null);
 
-  const handleConfirmPlaceholder = () => {
-    if (!focusedBranch) {
+  const activeBranchId =
+    role === 'KITCHEN_HEAD'
+      ? selectedBranch?.id ?? queryMatchedBranch?.id ?? null
+      : queryMatchedBranch?.id ?? null;
+
+  const loadLogisticsData = useCallback(async () => {
+    setLoading(true);
+    setErrorMessage(null);
+
+    const [transfersRes, ordersRes] = await Promise.all([
+      fetchTransferTickets({ targetBranchId: activeBranchId }),
+      fetchPurchaseOrders(activeBranchId),
+    ]);
+
+    if (!transfersRes.ok) {
+      setErrorMessage(transfersRes.message);
+      setLoading(false);
       return;
     }
-    setConfirmMessage(
-      `Sesi demo aktif untuk ${focusedBranch.code}. Daftar tiket transfer IN_TRANSIT dan aksi konfirmasi penerimaan nyata hadir di E2-S4.`,
+    if (!ordersRes.ok) {
+      setErrorMessage(ordersRes.message);
+      setLoading(false);
+      return;
+    }
+
+    setTransfers(transfersRes.data);
+    setOrders(ordersRes.data);
+    setLoading(false);
+  }, [activeBranchId]);
+
+  useEffect(() => {
+    void loadLogisticsData();
+  }, [loadLogisticsData]);
+
+  const handleConfirmTransfer = async (ticket: TransferTicketResponse) => {
+    setConfirmError(null);
+    setConfirmSuccess(null);
+    setConfirmingTicketId(ticket.ticket_id);
+
+    const result = await confirmTransferTicket(
+      ticket.ticket_id,
+      { branch_id: activeBranchId ?? ticket.target_branch_id },
+      sessionToken,
     );
+    setConfirmingTicketId(null);
+
+    if (!result.ok) {
+      setConfirmError(result.message);
+      return;
+    }
+
+    setConfirmSuccess(
+      `Barang diterima! Batch FEFO baru berhasil dibuat: ${result.data.created_batch.batch_id}.`,
+    );
+    await Promise.all([loadLogisticsData(), retryBranches()]);
   };
 
   return (
@@ -41,18 +110,29 @@ export function LogisticsPage() {
             Logistik Dapur &amp; Penerimaan Transfer
           </h1>
           <p className="mt-1 text-sm text-text-secondary sm:text-base">
-            Daftar tiket transfer antar-cabang terkunci batch FEFO dan status pengiriman pemasok.
+            Daftar tiket transfer antar-cabang terkunci batch FEFO dan status pengiriman PO pemasok.
           </p>
         </div>
 
         <span
           className={`inline-flex items-center rounded-sm border px-2.5 py-1 text-xs font-semibold ${
-            role === 'KITCHEN_HEAD' ? 'badge-transit' : 'border-border-subtle bg-bg-subtle text-text-secondary'
+            role === 'KITCHEN_HEAD'
+              ? 'badge-transit'
+              : 'border-border-subtle bg-bg-subtle text-text-secondary'
           }`}
         >
-          {role === 'KITCHEN_HEAD' ? 'Mode Kepala Dapur' : 'Mode Manajer Operasional'}
+          {role === 'KITCHEN_HEAD'
+            ? `Mode Kepala Dapur${activeBranchId ? ` (${activeBranchId})` : ''}`
+            : 'Mode Manajer Operasional'}
         </span>
       </div>
+
+      {(role !== 'KITCHEN_HEAD' || !demoStatus.session_active) && (
+        <div className="ledger-panel border border-amber-200 bg-amber-50 px-4 py-3 text-xs text-amber-700">
+          Untuk mengonfirmasi penerimaan barang, aktifkan Sesi Demo (1-Klik) dan ubah Role
+          Switcher ke Kepala Dapur Cabang tujuan.
+        </div>
+      )}
 
       {hasInvalidQueryBranch && focusedBranch && (
         <div
@@ -64,73 +144,96 @@ export function LogisticsPage() {
         </div>
       )}
 
-      {branchesState.status === 'loading' && (
-        <section className="ledger-card border border-border-subtle bg-bg-card p-6">
-          <p className="text-sm text-text-secondary">Memuat daftar cabang…</p>
-          <div className="mt-3 h-16 rounded-md bg-bg-inset" />
-        </section>
+      {focusedBranch && (
+        <p className="text-sm font-medium text-text-secondary">
+          Fokus Cabang: {focusedBranch.code} — {focusedBranch.name}
+        </p>
       )}
 
-      {branchesState.status === 'error' && (
-        <section
+      {confirmError && (
+        <div
           role="alert"
-          className="ledger-panel border border-danger-200 bg-danger-50 p-6 text-sm text-danger-700"
+          className="ledger-panel border border-danger-200 bg-danger-50 px-4 py-3 text-sm text-danger-700"
         >
-          <p className="font-medium">{branchesState.message}</p>
+          {confirmError}
+        </div>
+      )}
+
+      {confirmSuccess && (
+        <div className="ledger-panel border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm font-medium text-emerald-700">
+          {confirmSuccess}
+        </div>
+      )}
+
+      <div role="tablist" aria-label="Menu Logistik" className="flex flex-wrap gap-2">
+        <button
+          type="button"
+          role="tab"
+          aria-selected={activeTab === 'transfers'}
+          onClick={() => setActiveTab('transfers')}
+          className={`ledger-focus-ring inline-flex min-h-10 cursor-pointer items-center justify-center rounded-md border px-4 text-sm font-semibold transition-colors ${
+            activeTab === 'transfers'
+              ? 'border-emerald-600 bg-emerald-600 text-white'
+              : 'border-border-subtle bg-bg-card text-text-secondary hover:bg-bg-subtle hover:text-text-primary'
+          }`}
+        >
+          Tiket Transfer FEFO
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={activeTab === 'purchase-orders'}
+          onClick={() => setActiveTab('purchase-orders')}
+          className={`ledger-focus-ring inline-flex min-h-10 cursor-pointer items-center justify-center rounded-md border px-4 text-sm font-semibold transition-colors ${
+            activeTab === 'purchase-orders'
+              ? 'border-emerald-600 bg-emerald-600 text-white'
+              : 'border-border-subtle bg-bg-card text-text-secondary hover:bg-bg-subtle hover:text-text-primary'
+          }`}
+        >
+          Daftar PO Pemasok
+        </button>
+      </div>
+
+      {loading && (
+        <div
+          className="ledger-card space-y-3 border border-border-subtle bg-bg-card p-6"
+          aria-busy="true"
+        >
+          <p className="text-sm text-text-secondary">Memuat data logistik…</p>
+          <div className="h-10 rounded-md bg-bg-inset" />
+          <div className="h-10 rounded-md bg-bg-inset" />
+        </div>
+      )}
+
+      {!loading && errorMessage && (
+        <div
+          role="alert"
+          className="ledger-panel border border-danger-200 bg-danger-50 p-4 text-sm text-danger-700"
+        >
+          <p className="font-medium">{errorMessage}</p>
           <button
             type="button"
-            onClick={() => void retryBranches()}
+            onClick={() => void loadLogisticsData()}
             className="ledger-focus-ring mt-3 inline-flex min-h-10 cursor-pointer items-center justify-center rounded-md border border-danger-600 bg-bg-card px-4 text-xs font-semibold text-danger-700"
           >
             Coba Lagi
           </button>
-        </section>
+        </div>
       )}
 
-      {branchesState.status === 'ready' && !focusedBranch && (
-        <section className="ledger-card border border-border-subtle bg-bg-card p-6 text-sm text-text-secondary">
-          Belum ada data cabang terdaftar. Jalankan seeder baseline untuk mengisi 3 cabang awal.
-        </section>
+      {!loading && !errorMessage && activeTab === 'transfers' && (
+        <TransferTicketsTable
+          tickets={transfers}
+          sessionActive={demoStatus.session_active}
+          role={role}
+          activeBranchId={activeBranchId}
+          confirmingTicketId={confirmingTicketId}
+          onConfirm={handleConfirmTransfer}
+        />
       )}
 
-      {branchesState.status === 'ready' && focusedBranch && (
-        <section className="ledger-card border border-border-strong bg-bg-card p-6">
-          <div className="flex flex-wrap items-start justify-between gap-4 border-b border-border-subtle pb-4">
-            <div>
-              <span className="badge-transit inline-flex items-center rounded-sm border px-2 py-0.5 text-xs font-semibold">
-                IN_TRANSIT READY
-              </span>
-              <h2
-                className="mt-2 text-lg font-bold text-text-primary"
-                style={{ fontFamily: 'var(--font-display)' }}
-              >
-                Fokus Cabang: {focusedBranch.code} — {focusedBranch.name}
-              </h2>
-              <p className="text-sm text-text-secondary">{focusedBranch.location}</p>
-            </div>
-
-            <button
-              type="button"
-              onClick={handleConfirmPlaceholder}
-              disabled={!demoStatus.session_active}
-              className="ledger-focus-ring inline-flex min-h-11 cursor-pointer items-center justify-center rounded-md bg-emerald-600 px-4 text-sm font-semibold text-white transition-colors hover:bg-emerald-700 disabled:cursor-not-allowed disabled:bg-bg-inset disabled:text-text-muted lg:min-h-10"
-            >
-              Konfirmasi Barang Diterima
-            </button>
-          </div>
-
-          {confirmMessage && (
-            <div className="ledger-panel mt-4 border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-700">
-              {confirmMessage}
-            </div>
-          )}
-
-          <p className="mt-4 text-sm text-text-secondary">
-            Belum ada tiket transfer berstatus IN_TRANSIT pada kerangka awal ini. Setelah E2-S2 dan
-            E2-S4 terpasang, kepala dapur cabang dapat mengonfirmasi penerimaan barang langsung di
-            panel ini.
-          </p>
-        </section>
+      {!loading && !errorMessage && activeTab === 'purchase-orders' && (
+        <PurchaseOrdersTable orders={orders} />
       )}
     </div>
   );

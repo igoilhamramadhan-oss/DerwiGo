@@ -14,6 +14,7 @@ import { useDemoSession } from '../context/DemoSessionContext';
 import {
   approveHitlDraft,
   editAndApproveHitlDraft,
+  extractCooldownRetrySeconds,
   extractOverrideConfirmationDetail,
   extractPreflightStaleDetail,
   fetchAgentRunStatus,
@@ -31,6 +32,7 @@ import type {
   AgentRunMode,
   AgentRunStartResponse,
   AgentTraceEvent,
+  DemoStatusResponse,
   HealthCheckKind,
   HealthCheckResult,
   HitlApproveResponse,
@@ -87,7 +89,18 @@ function preserveStepsUpTo(
 
 export function CommandPage() {
   const apiBaseUrl = getApiBaseUrl();
-  const { sessionToken, demoStatus, role, branchesState, retryBranches } = useDemoSession();
+  const {
+    sessionToken,
+    demoStatus,
+    isStatusLoading,
+    cooldownRemainingSeconds,
+    role,
+    branchesState,
+    retryBranches,
+    applyDemoStatus,
+    applyCooldownSeconds,
+    refreshDemoStatus,
+  } = useDemoSession();
 
   const [connection, setConnection] = useState<ConnectionState>({ status: 'loading' });
   const [hitlState, setHitlState] = useState<HitlQueueState>({ status: 'loading', items: [] });
@@ -105,6 +118,10 @@ export function CommandPage() {
   const [isRetryingRun, setIsRetryingRun] = useState(false);
 
   const [whatIfError, setWhatIfError] = useState<string | null>(null);
+  const [cooldownNotice, setCooldownNotice] = useState<{
+    target: 'WHATIF' | 'HITL';
+    message: string;
+  } | null>(null);
   const [resetError, setResetError] = useState<string | null>(null);
   const [isResetting, setIsResetting] = useState(false);
   const [resetSuccessMessage, setResetSuccessMessage] = useState<string | null>(null);
@@ -171,9 +188,40 @@ export function CommandPage() {
 
   const canMutate = demoStatus.session_active && role === 'MANAGER';
   const isAgentBusy = isStreaming || isRetryingRun;
+  const isCooldownActive = cooldownRemainingSeconds > 0;
   const isLoadingHealth = connection.status === 'loading';
   const activeHealth = connection.status === 'ready' ? connection.result : null;
   const activeHealthBadge = activeHealth ? HEALTH_BADGE_MAP[activeHealth.kind] : null;
+
+  useEffect(() => {
+    if (cooldownRemainingSeconds === 0) {
+      setCooldownNotice(null);
+    }
+  }, [cooldownRemainingSeconds]);
+
+  const syncQuotaAfterTrigger = useCallback(
+    (quotaStatus?: DemoStatusResponse | null) => {
+      if (quotaStatus) {
+        applyDemoStatus(quotaStatus);
+        return;
+      }
+      void refreshDemoStatus();
+    },
+    [applyDemoStatus, refreshDemoStatus],
+  );
+
+  const handleCooldown429 = useCallback(
+    (
+      detail: Record<string, unknown> | null | undefined,
+      message: string,
+      target: 'WHATIF' | 'HITL',
+    ) => {
+      const retrySeconds = extractCooldownRetrySeconds(detail);
+      applyCooldownSeconds(retrySeconds);
+      setCooldownNotice({ target, message });
+    },
+    [applyCooldownSeconds],
+  );
 
   const syncDisconnectedRun = useCallback(
     async (runId: string, fallbackMessage: string) => {
@@ -360,27 +408,18 @@ export function CommandPage() {
   };
 
   const handleTriggerScenario = async (scenarioCode: Exclude<WhatIfScenarioCode, 'CUSTOM'>) => {
-    if (!canMutate || isAgentBusy || isResetting) {
+    if (!canMutate || isAgentBusy || isResetting || isCooldownActive) {
       return;
     }
 
-    closeStreamRef.current?.();
-    closeStreamRef.current = null;
-    activeRunIdRef.current = null;
-
     setWhatIfError(null);
+    setCooldownNotice(null);
     setResetError(null);
     setResetSuccessMessage(null);
     setHitlActionError(null);
     setApproveResult(null);
     setRejectNotice(null);
     setPendingOverride(null);
-    setStreamError(null);
-    setFailedRunId(null);
-    setCheckpointStep(0);
-    setRunMode(null);
-    setReplayActive(false);
-    setStepsByIndex({});
     setIsStreaming(true);
     setActiveScenario(scenarioCode);
 
@@ -397,10 +436,15 @@ export function CommandPage() {
     if (!startResult.ok) {
       setIsStreaming(false);
       setActiveScenario(null);
+      if (startResult.status === 429 && startResult.code === 'COOLDOWN_ACTIVE') {
+        handleCooldown429(startResult.detail, startResult.message, 'WHATIF');
+        return;
+      }
       setWhatIfError(formatAuthAwareError(startResult.status, startResult.message));
       return;
     }
 
+    syncQuotaAfterTrigger(startResult.data.quota_status);
     startAgentStream(startResult.data, { preservePreviousSteps: false, scenarioCode });
   };
 
@@ -462,12 +506,13 @@ export function CommandPage() {
   };
 
   const handleReplanDraft = async (draftId: string) => {
-    if (!canMutate || activeHitlAction !== null || isAgentBusy) {
+    if (!canMutate || activeHitlAction !== null || isAgentBusy || isCooldownActive) {
       return;
     }
 
     setActiveHitlAction('REPLAN');
     setHitlActionError(null);
+    setCooldownNotice(null);
     setRejectNotice(null);
     setApproveResult(null);
     setResetSuccessMessage(null);
@@ -479,6 +524,10 @@ export function CommandPage() {
     setActiveHitlAction(null);
 
     if (!result.ok) {
+      if (result.status === 429 && result.code === 'COOLDOWN_ACTIVE') {
+        handleCooldown429(result.detail, result.message, 'HITL');
+        return;
+      }
       setHitlActionError(formatAuthAwareError(result.status, result.message));
       if (result.status === 409) {
         void loadHitlQueue(draftId);
@@ -491,6 +540,7 @@ export function CommandPage() {
       delete next[draftId];
       return next;
     });
+    syncQuotaAfterTrigger(result.data.quota_status);
     startAgentStream(result.data, { preservePreviousSteps: false });
   };
 
@@ -559,6 +609,7 @@ export function CommandPage() {
 
     setActiveHitlAction('REJECT');
     setHitlActionError(null);
+    setCooldownNotice(null);
     setApproveResult(null);
     setRejectNotice(null);
     setResetSuccessMessage(null);
@@ -570,6 +621,10 @@ export function CommandPage() {
     setActiveHitlAction(null);
 
     if (!result.ok) {
+      if (result.status === 429 && result.code === 'COOLDOWN_ACTIVE') {
+        handleCooldown429(result.detail, result.message, 'HITL');
+        return { succeeded: false, openManualEdit: false };
+      }
       setHitlActionError(formatAuthAwareError(result.status, result.message));
       if (result.status === 409) {
         void loadHitlQueue(draftId);
@@ -585,6 +640,10 @@ export function CommandPage() {
       ),
     }));
     setSelectedDraftId(updatedDraft.draft_id);
+
+    if (result.data.quota_status || result.data.replan_run_id) {
+      syncQuotaAfterTrigger(result.data.quota_status);
+    }
 
     if (result.data.replan_run_id && result.data.stream_url) {
       setRejectNotice(result.data.message);
@@ -652,6 +711,7 @@ export function CommandPage() {
 
     void loadHitlQueue();
     void retryBranches();
+    void refreshDemoStatus();
     return true;
   };
 
@@ -731,6 +791,14 @@ export function CommandPage() {
         <div className="order-2 space-y-5 lg:order-2 lg:col-span-5">
           <WhatIfSimulatorPanel
             sessionActive={demoStatus.session_active}
+            demoStatus={demoStatus}
+            isStatusLoading={isStatusLoading}
+            cooldownRemainingSeconds={cooldownRemainingSeconds}
+            cooldownNotice={
+              isCooldownActive && cooldownNotice?.target === 'WHATIF'
+                ? cooldownNotice.message
+                : null
+            }
             role={role}
             isStreaming={isAgentBusy}
             activeScenario={activeScenario}
@@ -767,6 +835,12 @@ export function CommandPage() {
             selectedDraftId={selectedDraftId}
             canMutate={canMutate}
             isStreaming={isAgentBusy}
+            cooldownRemainingSeconds={cooldownRemainingSeconds}
+            hitlCooldownNotice={
+              isCooldownActive && cooldownNotice?.target === 'HITL'
+                ? cooldownNotice.message
+                : null
+            }
             activeHitlAction={activeHitlAction}
             hitlActionError={hitlActionError}
             approveResult={approveResult}

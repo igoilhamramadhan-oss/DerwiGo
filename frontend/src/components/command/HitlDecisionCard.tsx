@@ -1,6 +1,7 @@
 import { useRef, useState, type RefObject } from 'react';
 
 import { formatIdr, formatQty, formatSnapshotTimestamp } from '../../lib/format';
+import { formatCooldownWaitLabel } from '../../lib/quota';
 import type {
   HitlApproveResponse,
   HitlDraftResponse,
@@ -41,6 +42,8 @@ interface HitlDecisionCardProps {
   selectedDraftId: string | null;
   canMutate: boolean;
   isStreaming: boolean;
+  cooldownRemainingSeconds?: number;
+  hitlCooldownNotice?: string | null;
   activeHitlAction: ActiveHitlAction;
   hitlActionError: string | null;
   approveResult: HitlApproveResponse | null;
@@ -254,6 +257,8 @@ interface HitlDraftActionAreaProps {
   canMutate: boolean;
   isBusy: boolean;
   isStreaming: boolean;
+  cooldownRemainingSeconds: number;
+  hitlCooldownNotice: string | null;
   activeHitlAction: ActiveHitlAction;
   hitlActionError: string | null;
   hasMatchingOverride: boolean;
@@ -276,6 +281,8 @@ function HitlDraftActionArea({
   canMutate,
   isBusy,
   isStreaming,
+  cooldownRemainingSeconds,
+  hitlCooldownNotice,
   activeHitlAction,
   hitlActionError,
   hasMatchingOverride,
@@ -316,6 +323,8 @@ function HitlDraftActionArea({
           canMutate={canMutate}
           isBusy={isBusy || isStreaming}
           isSubmitting={activeHitlAction === 'REJECT'}
+          cooldownRemainingSeconds={cooldownRemainingSeconds}
+          cooldownNotice={hitlCooldownNotice}
           serverError={hitlActionError}
           initialClosePermanently={initialRejectClosePermanently}
           onSubmitReject={onSubmitReject}
@@ -389,11 +398,15 @@ function HitlDraftActionArea({
 
         <button
           type="button"
-          disabled={!canMutate || isBusy || isStreaming}
+          disabled={!canMutate || isBusy || isStreaming || cooldownRemainingSeconds > 0}
           onClick={() => void onReplanDraft(draft.draft_id)}
-          className="ledger-focus-ring inline-flex min-h-11 w-full items-center justify-center rounded-md bg-terracotta-600 px-4 text-sm font-semibold text-white transition-colors hover:bg-terracotta-700 disabled:opacity-55"
+          className="ledger-tabular ledger-focus-ring inline-flex min-h-11 w-full items-center justify-center rounded-md bg-terracotta-600 px-4 text-sm font-semibold text-white transition-colors hover:bg-terracotta-700 disabled:opacity-55"
         >
-          {activeHitlAction === 'REPLAN' ? 'Memulai hitung ulang...' : 'Hitung Ulang Agen Sekarang'}
+          {activeHitlAction === 'REPLAN'
+            ? 'Memulai hitung ulang...'
+            : cooldownRemainingSeconds > 0
+              ? `${formatCooldownWaitLabel(cooldownRemainingSeconds)} untuk Hitung Ulang`
+              : 'Hitung Ulang Agen Sekarang'}
         </button>
       </div>
     );
@@ -421,6 +434,8 @@ export function HitlDecisionCard({
   selectedDraftId,
   canMutate,
   isStreaming,
+  cooldownRemainingSeconds = 0,
+  hitlCooldownNotice = null,
   activeHitlAction,
   hitlActionError,
   approveResult,
@@ -634,6 +649,15 @@ export function HitlDecisionCard({
             </div>
           )}
 
+          {hitlCooldownNotice && effectiveCardMode === 'VIEW' && (
+            <div
+              role="status"
+              className="rounded-md border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-xs font-medium text-amber-700"
+            >
+              {hitlCooldownNotice}
+            </div>
+          )}
+
           {showCardLevelError && (
             <div
               role="alert"
@@ -783,6 +807,8 @@ export function HitlDecisionCard({
             canMutate={canMutate}
             isBusy={isBusy}
             isStreaming={isStreaming}
+            cooldownRemainingSeconds={cooldownRemainingSeconds}
+            hitlCooldownNotice={hitlCooldownNotice}
             activeHitlAction={activeHitlAction}
             hitlActionError={hitlActionError}
             hasMatchingOverride={Boolean(matchingOverride)}

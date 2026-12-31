@@ -26,6 +26,11 @@ export interface BranchSummary {
   critical_ingredient_count: number;
 }
 
+export type ReplayReason =
+  | 'SESSION_LIMIT_REACHED'
+  | 'DAILY_LIMIT_REACHED'
+  | 'API_KEY_UNAVAILABLE';
+
 export interface DemoStatusResponse {
   session_active: boolean;
   session_runs_used: number;
@@ -34,6 +39,7 @@ export interface DemoStatusResponse {
   daily_runs_limit: number;
   cooldown_remaining_seconds: number;
   replay_mode: boolean;
+  replay_reason?: ReplayReason | null;
 }
 
 export interface DemoActivateResponse {
@@ -113,6 +119,8 @@ export interface AgentRunStartResponse {
   stream_url: string;
   mode: AgentRunMode;
   checkpoint_step: number;
+  replay_reason?: ReplayReason | null;
+  quota_status?: DemoStatusResponse | null;
 }
 
 export interface AgentTraceEvent {
@@ -208,6 +216,8 @@ export interface HitlRejectResponse {
   replan_run_id: string | null;
   stream_url: string | null;
   mode: AgentRunMode | null;
+  replay_reason?: ReplayReason | null;
+  quota_status?: DemoStatusResponse | null;
   message: string;
 }
 

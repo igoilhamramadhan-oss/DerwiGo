@@ -4,6 +4,7 @@ import {
   useContext,
   useEffect,
   useMemo,
+  useRef,
   useState,
   type ReactNode,
 } from 'react';
@@ -28,6 +29,7 @@ const DEFAULT_DEMO_STATUS: DemoStatusResponse = {
   daily_runs_limit: 40,
   cooldown_remaining_seconds: 0,
   replay_mode: false,
+  replay_reason: null,
 };
 
 type BranchesState =
@@ -38,6 +40,8 @@ type BranchesState =
 interface DemoSessionContextValue {
   sessionToken: string | null;
   demoStatus: DemoStatusResponse;
+  isStatusLoading: boolean;
+  cooldownRemainingSeconds: number;
   isActivating: boolean;
   activationError: string | null;
   role: DemoRole;
@@ -46,6 +50,9 @@ interface DemoSessionContextValue {
   branchesState: BranchesState;
   branches: BranchSummary[];
   activateDemo: () => Promise<void>;
+  applyDemoStatus: (nextStatus: DemoStatusResponse) => void;
+  applyCooldownSeconds: (seconds: number) => void;
+  refreshDemoStatus: () => Promise<void>;
   retryBranches: () => Promise<void>;
   switchToManager: () => void;
   switchToKitchen: (branchId: string) => void;
@@ -65,6 +72,9 @@ export function DemoSessionProvider({ children }: { children: ReactNode }) {
     window.sessionStorage.getItem(SESSION_TOKEN_STORAGE_KEY),
   );
   const [demoStatus, setDemoStatus] = useState<DemoStatusResponse>(DEFAULT_DEMO_STATUS);
+  const [isStatusLoading, setIsStatusLoading] = useState(true);
+  const [cooldownEndsAtMs, setCooldownEndsAtMs] = useState<number | null>(null);
+  const [cooldownRemainingSeconds, setCooldownRemainingSeconds] = useState(0);
   const [isActivating, setIsActivating] = useState(false);
   const [activationError, setActivationError] = useState<string | null>(null);
 
@@ -75,6 +85,75 @@ export function DemoSessionProvider({ children }: { children: ReactNode }) {
   const [branchesState, setBranchesState] = useState<BranchesState>({
     status: 'loading',
   });
+
+  // Guards prevent slower initial status responses from overwriting newer activations.
+  const isMountedRef = useRef(true);
+  const sessionTokenRef = useRef<string | null>(sessionToken);
+  const statusRequestSeqRef = useRef(0);
+
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+    };
+  }, []);
+
+  const setCooldownFromSeconds = useCallback((seconds: number) => {
+    const safeSeconds = Math.max(0, Math.ceil(seconds));
+    if (safeSeconds > 0) {
+      setCooldownEndsAtMs(Date.now() + safeSeconds * 1000);
+      setCooldownRemainingSeconds(safeSeconds);
+      return;
+    }
+    setCooldownEndsAtMs(null);
+    setCooldownRemainingSeconds(0);
+  }, []);
+
+  const applyDemoStatus = useCallback(
+    (nextStatus: DemoStatusResponse) => {
+      statusRequestSeqRef.current += 1;
+      setDemoStatus({
+        ...nextStatus,
+        replay_reason: nextStatus.replay_reason ?? null,
+      });
+      setCooldownFromSeconds(nextStatus.cooldown_remaining_seconds);
+    },
+    [setCooldownFromSeconds],
+  );
+
+  const applyCooldownSeconds = useCallback(
+    (seconds: number) => {
+      statusRequestSeqRef.current += 1;
+      setCooldownFromSeconds(seconds);
+    },
+    [setCooldownFromSeconds],
+  );
+
+  const refreshDemoStatus = useCallback(async () => {
+    const requestSeq = ++statusRequestSeqRef.current;
+    const requestedToken = sessionTokenRef.current;
+
+    const status = await fetchDemoStatus(requestedToken, apiBaseUrl);
+    if (!isMountedRef.current || requestSeq !== statusRequestSeqRef.current) {
+      return;
+    }
+
+    if (!status) {
+      return;
+    }
+
+    if (
+      requestedToken &&
+      !status.session_active &&
+      sessionTokenRef.current === requestedToken
+    ) {
+      window.sessionStorage.removeItem(SESSION_TOKEN_STORAGE_KEY);
+      sessionTokenRef.current = null;
+      setSessionToken(null);
+    }
+
+    applyDemoStatus(status);
+  }, [apiBaseUrl, applyDemoStatus]);
 
   const loadBranches = useCallback(async () => {
     setBranchesState({ status: 'loading' });
@@ -103,37 +182,49 @@ export function DemoSessionProvider({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     let active = true;
-    const storedToken = window.sessionStorage.getItem(SESSION_TOKEN_STORAGE_KEY);
-    if (!storedToken) {
-      return () => {
-        active = false;
-      };
-    }
-
-    const syncInitialStatus = async () => {
-      const status = await fetchDemoStatus(storedToken, apiBaseUrl);
-      if (!active) {
-        return;
+    const syncInitial = async () => {
+      try {
+        await refreshDemoStatus();
+      } finally {
+        if (active && isMountedRef.current) {
+          setIsStatusLoading(false);
+        }
       }
-      if (!status || !status.session_active) {
-        window.sessionStorage.removeItem(SESSION_TOKEN_STORAGE_KEY);
-        setSessionToken(null);
-        setDemoStatus(DEFAULT_DEMO_STATUS);
-        return;
-      }
-      setDemoStatus(status);
     };
 
-    void syncInitialStatus();
+    void syncInitial();
     return () => {
       active = false;
     };
-  }, [apiBaseUrl]);
+  }, [refreshDemoStatus]);
+
+  useEffect(() => {
+    if (cooldownEndsAtMs === null) {
+      return;
+    }
+
+    const updateRemaining = () => {
+      const remaining = Math.max(0, Math.ceil((cooldownEndsAtMs - Date.now()) / 1000));
+      setCooldownRemainingSeconds(remaining);
+      if (remaining <= 0) {
+        setCooldownEndsAtMs(null);
+      }
+    };
+
+    updateRemaining();
+    const intervalId = window.setInterval(updateRemaining, 1000);
+    return () => {
+      window.clearInterval(intervalId);
+    };
+  }, [cooldownEndsAtMs]);
 
   const activateDemo = useCallback(async () => {
     setIsActivating(true);
     setActivationError(null);
     const result = await activateDemoSession(apiBaseUrl);
+    if (!isMountedRef.current) {
+      return;
+    }
     setIsActivating(false);
 
     if (!result.ok) {
@@ -142,9 +233,10 @@ export function DemoSessionProvider({ children }: { children: ReactNode }) {
     }
 
     window.sessionStorage.setItem(SESSION_TOKEN_STORAGE_KEY, result.data.session_token);
+    sessionTokenRef.current = result.data.session_token;
     setSessionToken(result.data.session_token);
-    setDemoStatus(result.data.status);
-  }, [apiBaseUrl]);
+    applyDemoStatus(result.data.status);
+  }, [apiBaseUrl, applyDemoStatus]);
 
   const switchToManager = useCallback(() => {
     setRole('MANAGER');
@@ -174,6 +266,8 @@ export function DemoSessionProvider({ children }: { children: ReactNode }) {
     () => ({
       sessionToken,
       demoStatus,
+      isStatusLoading,
+      cooldownRemainingSeconds,
       isActivating,
       activationError,
       role,
@@ -182,6 +276,9 @@ export function DemoSessionProvider({ children }: { children: ReactNode }) {
       branchesState,
       branches,
       activateDemo,
+      applyDemoStatus,
+      applyCooldownSeconds,
+      refreshDemoStatus,
       retryBranches: loadBranches,
       switchToManager,
       switchToKitchen,
@@ -189,6 +286,8 @@ export function DemoSessionProvider({ children }: { children: ReactNode }) {
     [
       sessionToken,
       demoStatus,
+      isStatusLoading,
+      cooldownRemainingSeconds,
       isActivating,
       activationError,
       role,
@@ -197,6 +296,9 @@ export function DemoSessionProvider({ children }: { children: ReactNode }) {
       branchesState,
       branches,
       activateDemo,
+      applyDemoStatus,
+      applyCooldownSeconds,
+      refreshDemoStatus,
       loadBranches,
       switchToManager,
       switchToKitchen,

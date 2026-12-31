@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 
-import type { DemoRole, WhatIfScenarioCode } from '../../types/api';
+import { formatCooldownWaitLabel } from '../../lib/quota';
+import type { DemoRole, DemoStatusResponse, WhatIfScenarioCode } from '../../types/api';
+import { QuotaStatusStrip } from './QuotaStatusStrip';
 
 interface WhatIfPresetItem {
   code: Exclude<WhatIfScenarioCode, 'CUSTOM'>;
@@ -32,6 +34,10 @@ const WHAT_IF_PRESETS: readonly WhatIfPresetItem[] = [
 
 interface WhatIfSimulatorPanelProps {
   sessionActive: boolean;
+  demoStatus: DemoStatusResponse;
+  isStatusLoading: boolean;
+  cooldownRemainingSeconds: number;
+  cooldownNotice: string | null;
   role: DemoRole;
   isStreaming: boolean;
   activeScenario: WhatIfScenarioCode | null;
@@ -46,6 +52,10 @@ interface WhatIfSimulatorPanelProps {
 
 export function WhatIfSimulatorPanel({
   sessionActive,
+  demoStatus,
+  isStatusLoading,
+  cooldownRemainingSeconds,
+  cooldownNotice,
   role,
   isStreaming,
   activeScenario,
@@ -63,7 +73,9 @@ export function WhatIfSimulatorPanel({
   const confirmBtnRef = useRef<HTMLButtonElement | null>(null);
 
   const canMutate = sessionActive && role === 'MANAGER';
-  const controlsDisabled = !canMutate || isStreaming || isResetting;
+  const isCooldownActive = cooldownRemainingSeconds > 0;
+  const scenarioDisabled = !canMutate || isStreaming || isResetting || isCooldownActive;
+  const resetDisabled = !canMutate || isStreaming || isResetting;
 
   const closeDialogAndRestoreFocus = useCallback(() => {
     setIsDialogOpen(false);
@@ -147,6 +159,12 @@ export function WhatIfSimulatorPanel({
         </p>
       </div>
 
+      <QuotaStatusStrip
+        demoStatus={demoStatus}
+        isStatusLoading={isStatusLoading}
+        cooldownRemainingSeconds={cooldownRemainingSeconds}
+      />
+
       {!sessionActive && (
         <div className="mt-3 rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-xs font-medium text-amber-700">
           Kontrol simulasi terkunci pada mode baca-saja. Aktifkan Sesi Demo (1-Klik) di bilah atas.
@@ -157,6 +175,15 @@ export function WhatIfSimulatorPanel({
         <div className="mt-3 rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-xs font-medium text-amber-700">
           Simulasi dan reset hanya tersedia untuk Manajer Operasional. Ubah Role Switcher ke
           Manajer Operasional untuk mengaktifkan kontrol.
+        </div>
+      )}
+
+      {cooldownNotice && (
+        <div
+          role="status"
+          className="mt-3 rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-xs font-medium text-amber-700"
+        >
+          {cooldownNotice}
         </div>
       )}
 
@@ -183,7 +210,7 @@ export function WhatIfSimulatorPanel({
           const isRunningThis = isStreaming && activeScenario === preset.code;
           const buttonStyle = isRunningThis
             ? 'border-emerald-600 bg-emerald-50 text-emerald-700'
-            : preset.primary && canMutate
+            : preset.primary && canMutate && !isCooldownActive
               ? 'border-emerald-700 bg-emerald-600 text-white hover:bg-emerald-700'
               : 'border-border-strong bg-bg-subtle text-text-primary hover:bg-bg-inset';
 
@@ -191,18 +218,22 @@ export function WhatIfSimulatorPanel({
             <button
               key={preset.code}
               type="button"
-              disabled={controlsDisabled}
+              disabled={scenarioDisabled}
               onClick={() => void onTriggerScenario(preset.code)}
               className={`ledger-focus-ring flex min-h-11 w-full flex-col items-start rounded-md border px-3.5 py-2.5 text-left transition-colors disabled:opacity-55 ${buttonStyle}`}
             >
-              <span className="text-sm font-semibold">
-                {isRunningThis ? `${preset.label} (berjalan...)` : preset.label}
+              <span className="ledger-tabular text-sm font-semibold">
+                {isRunningThis
+                  ? `${preset.label} (berjalan...)`
+                  : isCooldownActive
+                    ? `${preset.label} (${formatCooldownWaitLabel(cooldownRemainingSeconds)})`
+                    : preset.label}
               </span>
               <span
                 className={`mt-0.5 text-xs ${
                   isRunningThis
                     ? 'text-emerald-700'
-                    : preset.primary && canMutate
+                    : preset.primary && canMutate && !isCooldownActive
                       ? 'text-emerald-50'
                       : 'text-text-secondary'
                 }`}
@@ -218,7 +249,7 @@ export function WhatIfSimulatorPanel({
         <button
           ref={resetTriggerRef}
           type="button"
-          disabled={controlsDisabled}
+          disabled={resetDisabled}
           onClick={handleOpenDialog}
           className="ledger-focus-ring inline-flex min-h-11 w-full items-center justify-center rounded-md border border-danger-600 bg-bg-card px-4 text-sm font-semibold text-danger-700 transition-colors hover:bg-danger-50 disabled:opacity-50 sm:min-h-10"
         >

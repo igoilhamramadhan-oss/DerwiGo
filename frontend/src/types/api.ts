@@ -257,3 +257,56 @@ export interface DemoResetResponse {
   reset_at: string;
   counts: ResetCounts;
 }
+
+export interface IngredientResponse {
+  id: string;
+  sku: string;
+  name: string;
+  unit: string;
+  default_shelf_life_hours: number;
+  safety_stock_qty: number;
+  unit_cost_idr: number;
+  created_at: string;
+}
+
+export interface SupplierCatalogItem extends SupplierResponse {
+  target_ingredient_id: string | null;
+  target_ingredient_name: string | null;
+  effective_unit_price_idr: number | null;
+}
+
+export interface InventoryBatchResponse {
+  batch_id: string;
+  branch_id: string;
+  branch_name: string;
+  ingredient_id: string;
+  ingredient_name: string;
+  remaining_qty: number;
+  unit: string;
+  received_at: string;
+  expires_at: string;
+  hours_to_expiry: number;
+  status_badge: StockHealthBadge;
+}
+
+export interface SalesLogCreate {
+  branch_id: string;
+  ingredient_id: string;
+  qty_used: number;
+  note?: string | null;
+  trigger_agent?: boolean;
+}
+
+export interface SalesLogItem {
+  id: string;
+  branch_id: string;
+  ingredient_id: string;
+  qty_used: number;
+  note: string | null;
+  recorded_at: string;
+}
+
+export interface SalesLogResponse {
+  sale: SalesLogItem;
+  agent_run_id: string | null;
+}

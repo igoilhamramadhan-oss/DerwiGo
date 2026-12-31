@@ -16,10 +16,16 @@ import type {
   HitlRejectRequest,
   HitlRejectResponse,
   HitlStatus,
+  IngredientResponse,
+  InventoryBatchResponse,
   OverrideConfirmationDetail,
   OverrideRiskReason,
   PreflightStaleDetail,
   ReplayReason,
+  SalesLogCreate,
+  SalesLogItem,
+  SalesLogResponse,
+  SupplierCatalogItem,
   SupplierResponse,
   WhatIfRequest,
 } from '../types/api';
@@ -826,4 +832,146 @@ export function openAgentRunStream(
   };
 
   return closeStream;
+}
+
+export async function fetchIngredients(
+  baseUrl: string = getApiBaseUrl(),
+): Promise<ApiResult<IngredientResponse[]>> {
+  try {
+    const response = await requestWithTimeout(
+      `${getApiBaseUrl(baseUrl)}/api/ingredients`,
+      { method: 'GET', headers: { Accept: 'application/json' } },
+      HEALTH_TIMEOUT_MS,
+    );
+    if (!response.ok) {
+      return parseErrorResult(response, 'Daftar bahan baku gagal dimuat dari server.');
+    }
+    const payload = (await response.json()) as unknown;
+    if (!Array.isArray(payload)) {
+      return { ok: false, message: 'Format daftar bahan baku dari server tidak valid.' };
+    }
+    return { ok: true, data: payload as IngredientResponse[] };
+  } catch (error) {
+    if (error instanceof DOMException && error.name === 'AbortError') {
+      return { ok: false, message: 'Daftar bahan baku belum merespons dalam 8 detik.' };
+    }
+    return { ok: false, message: 'Tidak dapat memuat daftar bahan baku. Periksa koneksi backend.' };
+  }
+}
+
+export async function fetchBatches(
+  filters?: { branchId?: string | null; ingredientId?: string | null },
+  baseUrl: string = getApiBaseUrl(),
+): Promise<ApiResult<InventoryBatchResponse[]>> {
+  const params = new URLSearchParams();
+  if (filters?.branchId) params.set('branch_id', filters.branchId);
+  if (filters?.ingredientId) params.set('ingredient_id', filters.ingredientId);
+  const query = params.toString() ? `?${params.toString()}` : '';
+
+  try {
+    const response = await requestWithTimeout(
+      `${getApiBaseUrl(baseUrl)}/api/batches${query}`,
+      { method: 'GET', headers: { Accept: 'application/json' } },
+      HEALTH_TIMEOUT_MS,
+    );
+    if (!response.ok) {
+      return parseErrorResult(response, 'Daftar batch FEFO gagal dimuat dari server.');
+    }
+    const payload = (await response.json()) as unknown;
+    if (!Array.isArray(payload)) {
+      return { ok: false, message: 'Format daftar batch FEFO dari server tidak valid.' };
+    }
+    return { ok: true, data: payload as InventoryBatchResponse[] };
+  } catch (error) {
+    if (error instanceof DOMException && error.name === 'AbortError') {
+      return { ok: false, message: 'Daftar batch FEFO belum merespons dalam 8 detik.' };
+    }
+    return { ok: false, message: 'Tidak dapat memuat daftar batch FEFO. Periksa koneksi backend.' };
+  }
+}
+
+export async function fetchSalesLogs(
+  filters?: { branchId?: string | null; ingredientId?: string | null },
+  baseUrl: string = getApiBaseUrl(),
+): Promise<ApiResult<SalesLogItem[]>> {
+  const params = new URLSearchParams();
+  if (filters?.branchId) params.set('branch_id', filters.branchId);
+  if (filters?.ingredientId) params.set('ingredient_id', filters.ingredientId);
+  const query = params.toString() ? `?${params.toString()}` : '';
+
+  try {
+    const response = await requestWithTimeout(
+      `${getApiBaseUrl(baseUrl)}/api/sales-logs${query}`,
+      { method: 'GET', headers: { Accept: 'application/json' } },
+      HEALTH_TIMEOUT_MS,
+    );
+    if (!response.ok) {
+      return parseErrorResult(response, 'Riwayat penjualan POS gagal dimuat dari server.');
+    }
+    const payload = (await response.json()) as unknown;
+    if (!Array.isArray(payload)) {
+      return { ok: false, message: 'Format riwayat penjualan POS dari server tidak valid.' };
+    }
+    return { ok: true, data: payload as SalesLogItem[] };
+  } catch (error) {
+    if (error instanceof DOMException && error.name === 'AbortError') {
+      return { ok: false, message: 'Riwayat penjualan POS belum merespons dalam 8 detik.' };
+    }
+    return { ok: false, message: 'Tidak dapat memuat riwayat penjualan POS. Periksa koneksi backend.' };
+  }
+}
+
+export async function recordManualSale(
+  request: SalesLogCreate,
+  sessionToken: string | null,
+  baseUrl: string = getApiBaseUrl(),
+): Promise<ApiResult<SalesLogResponse>> {
+  try {
+    const response = await requestWithTimeout(
+      `${getApiBaseUrl(baseUrl)}/api/sales-logs`,
+      {
+        method: 'POST',
+        headers: buildAuthHeaders(sessionToken, true),
+        body: JSON.stringify(request),
+      },
+      ACTION_TIMEOUT_MS,
+    );
+    if (!response.ok) {
+      return parseErrorResult(response, 'Gagal mencatat penjualan POS manual.');
+    }
+    const payload = (await response.json()) as SalesLogResponse;
+    return { ok: true, data: payload };
+  } catch (error) {
+    if (error instanceof DOMException && error.name === 'AbortError') {
+      return { ok: false, message: 'Pencatatan penjualan POS melewati batas waktu 15 detik.' };
+    }
+    return { ok: false, message: 'Koneksi ke server terputus saat mencatat penjualan POS.' };
+  }
+}
+
+export async function fetchMockSupplierCatalog(
+  ingredientId?: string | null,
+  baseUrl: string = getApiBaseUrl(),
+): Promise<ApiResult<SupplierCatalogItem[]>> {
+  const query = ingredientId ? `?ingredient_id=${encodeURIComponent(ingredientId)}` : '';
+  try {
+    const response = await requestWithTimeout(
+      `${getApiBaseUrl(baseUrl)}/api/mock-suppliers/catalog${query}`,
+      { method: 'GET', headers: { Accept: 'application/json' } },
+      HEALTH_TIMEOUT_MS,
+    );
+    if (!response.ok) {
+      return parseErrorResult(response, 'Katalog pemasok gagal dimuat dari server.');
+    }
+    const payload = (await response.json()) as unknown;
+    if (!Array.isArray(payload)) {
+      return { ok: false, message: 'Format katalog pemasok dari server tidak valid.' };
+    }
+    return { ok: true, data: payload as SupplierCatalogItem[] };
+  } catch (error) {
+    if (error instanceof DOMException && error.name === 'AbortError') {
+      return { ok: false, message: 'Katalog pemasok belum merespons dalam 8 detik.' };
+    }
+    return { ok: false, message: 'Tidak dapat memuat katalog pemasok. Periksa koneksi backend.' };
+  }
 }

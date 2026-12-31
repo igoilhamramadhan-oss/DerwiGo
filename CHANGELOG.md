@@ -2,6 +2,17 @@
 
 Semua perubahan penting pada proyek **DerwiGo** (*Tech League 2026 — Software Development, GDGOC IPB*) didokumentasikan dalam berkas ini menggunakan standar [Semantic Versioning](https://semver.org/).
 
+## [1.0.1] — 2026-12-31
+
+Pemolesan UX & ketahanan frontend pasca-rilis `v1.0.0` (sinkronisasi akhir desain Penpot + adopsi peningkatan PR #37 sebelum penutupan `Issue #29`).
+
+### 🐛 Perbaikan & Pemolesan (`fix` / `chore`)
+- **Tampilan *SSE Agent Thought Trace* (`AgentThoughtTracePanel.tsx`):** Menyembunyikan nama fungsi Python mentah (`compare_supplier_catalog`, dll.) dari teks utama dan memindahkannya ke tooltip *hover* (`title`), sehingga panel penalaran lebih bersih untuk juri dan pengguna umum.
+- **Filter `Tipe Event` Ramah Indonesia (`AuditLogsPage.tsx`):** Mengubah input teks bebas menjadi dropdown `<select>` berisi 7 label event resmi backend (`HITL_APPROVED`, `HITL_MANUAL_OVERRIDE`, `PREFLIGHT_STALE_BLOCKED`, `HITL_REJECTED`, `HITL_REJECT_LIMIT_REACHED`, `PO_DUPLICATE_PREVENTED`, `TRANSFER_RECEIVED`).
+- **Guard *Race Condition* & Pesan Error `401` (`AuditLogsPage.tsx` & `LogisticsPage.tsx`):** Menambahkan `requestSeqRef` + `isMountedRef` agar respons API lama tidak menimpa filter terbaru, serta pesan error `401` yang langsung mengarahkan pengguna ke tombol **Aktifkan Sesi Demo (1-Klik)**.
+
+---
+
 ## [1.0.0] — 2026-12-31
 
 Rilis perdana MVP utuh **DerwiGo** (Tim *Silahkan Langkah Pertamanya* — Ketua: Igo Ilham Ramadhan), bertema visual ***Warm Culinary Ledger*** (*Light Mode* tunggal).

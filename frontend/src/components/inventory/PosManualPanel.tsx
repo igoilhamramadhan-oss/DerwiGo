@@ -232,7 +232,7 @@ export function PosManualPanel({
         ) : (
           <div className="overflow-x-auto">
             <table className="w-full min-w-[540px] border-collapse text-left text-sm">
-              <thead className="bg-bg-subtle text-xs font-semibold uppercase tracking-wide text-text-muted">
+              <thead className="bg-bg-subtle text-xs font-semibold text-text-muted">
                 <tr>
                   <th className="px-5 py-3">Waktu</th>
                   <th className="px-4 py-3">Cabang</th>

@@ -196,6 +196,7 @@ export function AgentThoughtTracePanel({
           return (
             <li
               key={slot.stepIndex}
+              title={event ? event.tool_name : slot.toolName}
               className={`rounded-md border px-3 py-2.5 transition-colors ${visual.rowClass}`}
             >
               <div className="flex items-center justify-between gap-2">
@@ -213,14 +214,13 @@ export function AgentThoughtTracePanel({
                 {event ? event.summary : slot.idleHint}
               </p>
 
-              <div className="mt-1.5 flex items-center justify-between gap-2 font-mono text-[11px] text-text-muted">
-                <span className="min-w-0 truncate">{event ? event.tool_name : slot.toolName}</span>
-                {event && (
+              {event && (
+                <div className="mt-1.5 flex items-center justify-end font-mono text-[11px] text-text-muted">
                   <span className="ledger-tabular shrink-0">
                     {formatTimestampShort(event.timestamp)}
                   </span>
-                )}
-              </div>
+                </div>
+              )}
             </li>
           );
         })}

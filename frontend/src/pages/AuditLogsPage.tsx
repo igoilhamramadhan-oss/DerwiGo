@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 
 import { fetchAuditLogs } from '../lib/api';
 import { formatSnapshotTimestamp } from '../lib/format';
@@ -11,14 +11,35 @@ const ROLE_OPTIONS: { value: AuditActorRole | ''; label: string }[] = [
   { value: 'AGENT', label: 'Agen AI' },
 ];
 
+const EVENT_TYPE_OPTIONS: { value: string; label: string }[] = [
+  { value: '', label: 'Semua Event' },
+  { value: 'HITL_APPROVED', label: 'Persetujuan HITL' },
+  { value: 'HITL_MANUAL_OVERRIDE', label: 'Override Manual HITL' },
+  { value: 'PREFLIGHT_STALE_BLOCKED', label: 'Blokir Pre-Flight Stale' },
+  { value: 'HITL_REJECTED', label: 'Penolakan HITL' },
+  { value: 'HITL_REJECT_LIMIT_REACHED', label: 'Batas Tolak 2x Tercapai' },
+  { value: 'PO_DUPLICATE_PREVENTED', label: 'Duplikat PO Dicegah' },
+  { value: 'TRANSFER_RECEIVED', label: 'Transfer Barang Diterima' },
+];
+
 export function AuditLogsPage() {
   const [actorRole, setActorRole] = useState<AuditActorRole | ''>('');
   const [eventType, setEventType] = useState<string>('');
   const [loading, setLoading] = useState<boolean>(true);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [logs, setLogs] = useState<AuditLogResponse[]>([]);
+  const requestSeqRef = useRef(0);
+  const isMountedRef = useRef(true);
+
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+    };
+  }, []);
 
   const loadAuditLogs = useCallback(async () => {
+    const reqId = ++requestSeqRef.current;
     setLoading(true);
     setErrorMessage(null);
 
@@ -27,6 +48,10 @@ export function AuditLogsPage() {
       eventType,
       limit: 100,
     });
+
+    if (!isMountedRef.current || reqId !== requestSeqRef.current) {
+      return;
+    }
 
     if (!result.ok) {
       setErrorMessage(result.message);
@@ -91,14 +116,18 @@ export function AuditLogsPage() {
           <label htmlFor="audit-event-filter" className="text-xs font-semibold text-text-secondary">
             Tipe Event:
           </label>
-          <input
+          <select
             id="audit-event-filter"
-            type="text"
             value={eventType}
             onChange={(e) => setEventType(e.target.value)}
-            placeholder="Contoh: HITL_APPROVED"
             className="ledger-focus-ring h-10 rounded-md border border-border-strong bg-bg-card px-3 text-sm text-text-primary"
-          />
+          >
+            {EVENT_TYPE_OPTIONS.map((opt) => (
+              <option key={opt.label} value={opt.value}>
+                {opt.label}
+              </option>
+            ))}
+          </select>
         </div>
       </div>
 

@@ -183,8 +183,8 @@ describe('Issue #15 (E1-S4b) Layar Komando Terpadu (/), SSE Thought Trace, HITL,
     expect(es.close).toHaveBeenCalledTimes(1);
 
     await waitFor(() => {
-      expect(screen.getByText(/audit_inventory_and_pos/i)).toBeInTheDocument();
-      expect(screen.getByText(/stage_operational_drafts/i)).toBeInTheDocument();
+      expect(screen.getByTitle(/audit_inventory_and_pos/i)).toBeInTheDocument();
+      expect(screen.getByTitle(/stage_operational_drafts/i)).toBeInTheDocument();
       expect(screen.getByText('REPLAY_MODE')).toBeInTheDocument();
       expect(screen.getByText(/BATCH-B-SLM-01/i)).toBeInTheDocument();
       expect(screen.getByText(/PT Pangan Cepat Jakarta/i)).toBeInTheDocument();

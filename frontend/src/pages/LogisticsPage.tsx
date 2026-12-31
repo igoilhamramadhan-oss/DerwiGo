@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 
 import { PurchaseOrdersTable } from '../components/logistics/PurchaseOrdersTable';
@@ -26,6 +26,15 @@ export function LogisticsPage() {
   const [confirmingTicketId, setConfirmingTicketId] = useState<string | null>(null);
   const [transfers, setTransfers] = useState<TransferTicketResponse[]>([]);
   const [orders, setOrders] = useState<PurchaseOrderListItem[]>([]);
+  const requestSeqRef = useRef(0);
+  const isMountedRef = useRef(true);
+
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+    };
+  }, []);
 
   const queryBranchId = searchParams.get('branch');
   const queryMatchedBranch =
@@ -48,6 +57,7 @@ export function LogisticsPage() {
       : queryMatchedBranch?.id ?? null;
 
   const loadLogisticsData = useCallback(async () => {
+    const reqId = ++requestSeqRef.current;
     setLoading(true);
     setErrorMessage(null);
 
@@ -55,6 +65,10 @@ export function LogisticsPage() {
       fetchTransferTickets({ targetBranchId: activeBranchId }),
       fetchPurchaseOrders(activeBranchId),
     ]);
+
+    if (!isMountedRef.current || reqId !== requestSeqRef.current) {
+      return;
+    }
 
     if (!transfersRes.ok) {
       setErrorMessage(transfersRes.message);
@@ -89,7 +103,13 @@ export function LogisticsPage() {
     setConfirmingTicketId(null);
 
     if (!result.ok) {
-      setConfirmError(result.message);
+      if (result.status === 401) {
+        setConfirmError(
+          'Sesi demo belum aktif atau sudah kedaluwarsa. Klik "Aktifkan Sesi Demo (1-Klik)" di bilah atas lalu coba lagi.',
+        );
+      } else {
+        setConfirmError(result.message);
+      }
       return;
     }
 

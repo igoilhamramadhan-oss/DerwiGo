@@ -1,24 +1,116 @@
-import { useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 
+import { BatchFefoTable } from '../components/inventory/BatchFefoTable';
+import { PosManualPanel } from '../components/inventory/PosManualPanel';
+import { SupplierCatalogTable } from '../components/inventory/SupplierCatalogTable';
 import { useDemoSession } from '../context/DemoSessionContext';
+import {
+  fetchBatches,
+  fetchIngredients,
+  fetchMockSupplierCatalog,
+  fetchSalesLogs,
+} from '../lib/api';
+import type {
+  IngredientResponse,
+  InventoryBatchResponse,
+  SalesLogItem,
+  SupplierCatalogItem,
+} from '../types/api';
+
+type InventoryTab = 'batches' | 'pos' | 'suppliers';
 
 export function InventoryPage() {
-  const [searchParams] = useSearchParams();
-  const { demoStatus, branchesState, branches, retryBranches } = useDemoSession();
+  const [searchParams, setSearchParams] = useSearchParams();
+  const { demoStatus, sessionToken, branches, retryBranches } = useDemoSession();
+
+  const [activeTab, setActiveTab] = useState<InventoryTab>('batches');
+  const [selectedIngredientId, setSelectedIngredientId] = useState<string>('');
   const [actionMessage, setActionMessage] = useState<string | null>(null);
 
-  const requestedBranchId = searchParams.get('branch_id');
-  const matchedBranch =
-    requestedBranchId && branches.length > 0
-      ? branches.find((branch) => branch.id === requestedBranchId) ?? null
-      : null;
+  const [loading, setLoading] = useState<boolean>(true);
+  const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [batches, setBatches] = useState<InventoryBatchResponse[]>([]);
+  const [salesLogs, setSalesLogs] = useState<SalesLogItem[]>([]);
+  const [catalog, setCatalog] = useState<SupplierCatalogItem[]>([]);
+  const [ingredients, setIngredients] = useState<IngredientResponse[]>([]);
+
+  const selectedBranchId = searchParams.get('branch_id') ?? '';
+
+  const loadInventoryData = useCallback(async () => {
+    setLoading(true);
+    setErrorMessage(null);
+
+    const [batchesRes, salesRes, catalogRes, ingredientsRes] = await Promise.all([
+      fetchBatches({
+        branchId: selectedBranchId || null,
+        ingredientId: selectedIngredientId || null,
+      }),
+      fetchSalesLogs({
+        branchId: selectedBranchId || null,
+        ingredientId: selectedIngredientId || null,
+      }),
+      fetchMockSupplierCatalog(selectedIngredientId || null),
+      fetchIngredients(),
+    ]);
+
+    if (!batchesRes.ok) {
+      setErrorMessage(batchesRes.message);
+      setLoading(false);
+      return;
+    }
+    if (!salesRes.ok) {
+      setErrorMessage(salesRes.message);
+      setLoading(false);
+      return;
+    }
+    if (!catalogRes.ok) {
+      setErrorMessage(catalogRes.message);
+      setLoading(false);
+      return;
+    }
+    if (!ingredientsRes.ok) {
+      setErrorMessage(ingredientsRes.message);
+      setLoading(false);
+      return;
+    }
+
+    setBatches(batchesRes.data);
+    setSalesLogs(salesRes.data);
+    setCatalog(catalogRes.data);
+    setIngredients(ingredientsRes.data);
+    setLoading(false);
+  }, [selectedBranchId, selectedIngredientId]);
+
+  useEffect(() => {
+    void loadInventoryData();
+  }, [loadInventoryData]);
+
+  const handleBranchChange = (nextBranchId: string) => {
+    const nextParams = new URLSearchParams(searchParams);
+    if (nextBranchId) {
+      nextParams.set('branch_id', nextBranchId);
+    } else {
+      nextParams.delete('branch_id');
+    }
+    setSearchParams(nextParams, { replace: true });
+  };
+
+  const handleSaleSuccess = async () => {
+    await Promise.all([loadInventoryData(), retryBranches()]);
+  };
 
   const handlePlaceholderAction = () => {
     setActionMessage(
-      'Sesi demo aktif terverifikasi. Form tambah/ubah Master Data dan tabel batch FEFO akan aktif di E2-S3 dan E2-S5.',
+      'Sesi demo aktif terverifikasi. Form tambah/ubah/hapus Master Data akan aktif di Fase 3 (E2-S5b).',
     );
   };
+
+  const tabs: { key: InventoryTab; label: string }[] = [
+    { key: 'batches', label: 'Batch FEFO' },
+    { key: 'pos', label: 'POS Manual & Riwayat' },
+    { key: 'suppliers', label: 'Katalog Pemasok' },
+  ];
 
   return (
     <div className="space-y-6">
@@ -31,8 +123,8 @@ export function InventoryPage() {
             Inventaris Batch &amp; Katalog Pemasok
           </h1>
           <p className="mt-1 text-sm text-text-secondary sm:text-base">
-            Daftar stok segar per batch kedaluwarsa, riwayat penjualan POS, serta master data
-            cabang, bahan baku, dan pemasok.
+            Pantau urutan kedaluwarsa batch (FEFO), catat simulasi penjualan POS manual, dan
+            bandingkan harga efektif pemasok.
           </p>
         </div>
 
@@ -52,72 +144,119 @@ export function InventoryPage() {
         </div>
       )}
 
-      {requestedBranchId && !matchedBranch && branchesState.status === 'ready' && branches.length > 0 && (
-        <div className="ledger-panel border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-700">
-          Filter cabang <span className="font-mono">{requestedBranchId}</span> tidak ditemukan;
-          menampilkan ringkasan seluruh cabang.
+      <div className="flex flex-wrap items-center justify-between gap-4">
+        <div role="tablist" aria-label="Menu Inventaris" className="flex flex-wrap gap-2">
+          {tabs.map((tab) => {
+            const isActive = activeTab === tab.key;
+            return (
+              <button
+                key={tab.key}
+                type="button"
+                role="tab"
+                aria-selected={isActive}
+                onClick={() => setActiveTab(tab.key)}
+                className={`ledger-focus-ring inline-flex min-h-10 cursor-pointer items-center justify-center rounded-md border px-4 text-sm font-semibold transition-colors ${
+                  isActive
+                    ? 'border-emerald-600 bg-emerald-600 text-white'
+                    : 'border-border-subtle bg-bg-card text-text-secondary hover:bg-bg-subtle hover:text-text-primary'
+                }`}
+              >
+                {tab.label}
+              </button>
+            );
+          })}
+        </div>
+
+        <div className="flex flex-wrap items-center gap-3">
+          <div className="flex items-center gap-2">
+            <label htmlFor="inv-branch-filter" className="text-xs font-semibold text-text-secondary">
+              Cabang:
+            </label>
+            <select
+              id="inv-branch-filter"
+              value={selectedBranchId}
+              onChange={(e) => handleBranchChange(e.target.value)}
+              className="ledger-focus-ring h-10 rounded-md border border-border-strong bg-bg-card px-3 text-sm text-text-primary"
+            >
+              <option value="">Semua Cabang</option>
+              {branches.map((branch) => (
+                <option key={branch.id} value={branch.id}>
+                  {branch.code} — {branch.name}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div className="flex items-center gap-2">
+            <label
+              htmlFor="inv-ingredient-filter"
+              className="text-xs font-semibold text-text-secondary"
+            >
+              Bahan Baku:
+            </label>
+            <select
+              id="inv-ingredient-filter"
+              value={selectedIngredientId}
+              onChange={(e) => setSelectedIngredientId(e.target.value)}
+              className="ledger-focus-ring h-10 rounded-md border border-border-strong bg-bg-card px-3 text-sm text-text-primary"
+            >
+              <option value="">Semua Bahan</option>
+              {ingredients.map((item) => (
+                <option key={item.id} value={item.id}>
+                  {item.name}
+                </option>
+              ))}
+            </select>
+          </div>
+        </div>
+      </div>
+
+      {loading && (
+        <div className="ledger-card space-y-3 border border-border-subtle bg-bg-card p-6" aria-busy="true">
+          <p className="text-sm text-text-secondary">Memuat data inventaris…</p>
+          <div className="h-10 rounded-md bg-bg-inset" />
+          <div className="h-10 rounded-md bg-bg-inset" />
+          <div className="h-10 rounded-md bg-bg-inset" />
         </div>
       )}
 
-      <section className="ledger-card border border-border-subtle bg-bg-card p-6">
-        <h2
-          className="text-lg font-bold text-text-primary"
-          style={{ fontFamily: 'var(--font-display)' }}
+      {!loading && errorMessage && (
+        <div
+          role="alert"
+          className="ledger-panel border border-danger-200 bg-danger-50 p-4 text-sm text-danger-700"
         >
-          {matchedBranch
-            ? `Cakupan Cabang: ${matchedBranch.code} — ${matchedBranch.name}`
-            : 'Cakupan Seluruh Cabang'}
-        </h2>
-        <p className="mt-1 text-sm text-text-secondary">
-          Tabel batch FEFO, input POS manual, dan katalog 3 pemasok akan ditampilkan di ruang kerja
-          ini pada fase berikutnya.
-        </p>
-
-        {branchesState.status === 'loading' && (
-          <div className="mt-4 space-y-2">
-            <p className="text-sm text-text-secondary">Memuat daftar cabang…</p>
-            <div className="h-10 rounded-md bg-bg-inset" />
-          </div>
-        )}
-
-        {branchesState.status === 'error' && (
-          <div
-            role="alert"
-            className="ledger-panel mt-4 border border-danger-200 bg-danger-50 p-4 text-sm text-danger-700"
+          <p className="font-medium">{errorMessage}</p>
+          <button
+            type="button"
+            onClick={() => void loadInventoryData()}
+            className="ledger-focus-ring mt-3 inline-flex min-h-10 cursor-pointer items-center justify-center rounded-md border border-danger-600 bg-bg-card px-4 text-xs font-semibold text-danger-700"
           >
-            <p>{branchesState.message}</p>
-            <button
-              type="button"
-              onClick={() => void retryBranches()}
-              className="ledger-focus-ring mt-3 inline-flex min-h-10 cursor-pointer items-center justify-center rounded-md border border-danger-600 bg-bg-card px-4 text-xs font-semibold text-danger-700"
-            >
-              Coba Lagi
-            </button>
-          </div>
-        )}
+            Coba Lagi
+          </button>
+        </div>
+      )}
 
-        {branchesState.status === 'ready' && branches.length === 0 && (
-          <div className="ledger-panel mt-4 border border-border-subtle bg-bg-subtle p-4 text-sm text-text-secondary">
-            Belum ada data cabang terdaftar. Jalankan seeder baseline untuk mengisi 3 cabang awal.
-          </div>
-        )}
+      {!loading && !errorMessage && activeTab === 'batches' && (
+        <BatchFefoTable batches={batches} />
+      )}
 
-        {branchesState.status === 'ready' && branches.length > 0 && (
-          <ul className="mt-4 divide-y divide-border-subtle border-t border-border-subtle">
-            {(matchedBranch ? [matchedBranch] : branches).map((branch) => (
-              <li key={branch.id} className="flex items-center justify-between py-3 text-sm">
-                <span className="font-medium text-text-primary">
-                  <span className="mr-2 font-mono text-xs text-text-muted">{branch.code}</span>
-                  {branch.name}
-                </span>
-                <span className="badge-safe inline-flex items-center rounded-sm border px-2 py-0.5 text-xs font-semibold">
-                  {branch.health_status}
-                </span>
-              </li>
-            ))}
-          </ul>
-        )}
-      </section>
+      {!loading && !errorMessage && activeTab === 'pos' && (
+        <PosManualPanel
+          branches={branches}
+          ingredients={ingredients}
+          salesLogs={salesLogs}
+          defaultBranchId={selectedBranchId}
+          defaultIngredientId={selectedIngredientId}
+          sessionActive={demoStatus.session_active}
+          sessionToken={sessionToken}
+          onSaleSuccess={handleSaleSuccess}
+          onJumpToBatches={() => setActiveTab('batches')}
+        />
+      )}
+
+      {!loading && !errorMessage && activeTab === 'suppliers' && (
+        <SupplierCatalogTable catalog={catalog} />
+      )}
     </div>
   );
 }

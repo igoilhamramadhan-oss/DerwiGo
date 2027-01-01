@@ -3,6 +3,10 @@
 > **Tech League 2026 — Software Development (GDGOC IPB)**  
 > **Tim:** Silahkan Langkah Pertamanya  
 > **Ketua:** Igo Ilham Ramadhan  
+> **Anggota:**  
+> 1. Muhammad Yahya Lu'lu'il Maknun  
+> 2. Muhammad Zaki Fadhila Putra  
+> 3. Raihan Afdhal Athallah  
 > **Tema Visual:** *Warm Culinary Ledger* (Light Mode tunggal, kontras WCAG AA/AAA)
 
 **DerwiGo** adalah aplikasi web terintegrasi untuk membantu operasional bisnis kuliner multi-cabang (3 cabang sintetis, bahan baku segar berumur simpan pendek per `batch_id`, dan 3 pemasok *Mock API*) mengurangi *food waste* sekaligus mencegah kehabisan stok melalui **orkestrasi agen AI deterministik + gerbang Human-in-the-Loop (HITL)**.
